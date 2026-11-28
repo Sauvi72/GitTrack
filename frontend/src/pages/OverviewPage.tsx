@@ -225,10 +225,10 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({ onSelectStudent, onN
           <div className="h-64 w-full">
             {activity?.timeline && activity.timeline.length > 0 ? (
               <ResponsiveContainer width="100%" height="100%">
-                <AreaChart data={activity.timeline} margin={{ top: 10, right: 10, left: -25, bottom: 0 }}>
+                <AreaChart data={activity.timeline} margin={{ top: 12, right: 16, left: -12, bottom: 4 }}>
                   <defs>
                     <linearGradient id="colorCreatedForest" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="5%" stopColor="#0d3824" stopOpacity={0.25} />
+                      <stop offset="5%" stopColor="#0d3824" stopOpacity={0.22} />
                       <stop offset="95%" stopColor="#0d3824" stopOpacity={0.01} />
                     </linearGradient>
                     <linearGradient id="colorMergedGold" x1="0" y1="0" x2="0" y2="1">
@@ -236,7 +236,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({ onSelectStudent, onN
                       <stop offset="95%" stopColor="#e5b263" stopOpacity={0.01} />
                     </linearGradient>
                   </defs>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#f4ede4" vertical={false} />
+                  <CartesianGrid strokeDasharray="3 3" stroke="#f0e9df" vertical={false} />
                   <XAxis
                     dataKey="date"
                     tickFormatter={(val: string) => {
@@ -246,29 +246,41 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({ onSelectStudent, onN
                       }
                       return val;
                     }}
-                    stroke="#718076"
-                    fontSize={11}
+                    axisLine={false}
                     tickLine={false}
+                    minTickGap={22}
+                    tickMargin={8}
+                    tick={{ fill: '#718076', fontSize: 11, fontWeight: 500 }}
                   />
-                  <YAxis stroke="#718076" fontSize={11} allowDecimals={false} tickLine={false} />
+                  <YAxis
+                    axisLine={false}
+                    tickLine={false}
+                    allowDecimals={false}
+                    width={36}
+                    tick={{ fill: '#718076', fontSize: 11 }}
+                  />
                   <Tooltip content={<CustomAreaTooltip />} />
                   <Area
                     type="monotone"
                     dataKey="created"
                     name="Created PRs"
                     stroke="#0d3824"
-                    strokeWidth={2}
+                    strokeWidth={2.25}
                     fillOpacity={1}
                     fill="url(#colorCreatedForest)"
+                    dot={activity.timeline.length <= 12 ? { r: 3, strokeWidth: 2, fill: '#ffffff' } : false}
+                    activeDot={{ r: 5, strokeWidth: 2, fill: '#ffffff' }}
                   />
                   <Area
                     type="monotone"
                     dataKey="merged"
                     name="Merged PRs"
                     stroke="#e5b263"
-                    strokeWidth={2}
+                    strokeWidth={2.25}
                     fillOpacity={1}
                     fill="url(#colorMergedGold)"
+                    dot={activity.timeline.length <= 12 ? { r: 3, strokeWidth: 2, fill: '#ffffff' } : false}
+                    activeDot={{ r: 5, strokeWidth: 2, fill: '#ffffff' }}
                   />
                 </AreaChart>
               </ResponsiveContainer>

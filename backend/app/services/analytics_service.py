@@ -290,7 +290,7 @@ class AnalyticsService:
         now_local = datetime.datetime.now(tz)
         normalized_range = (date_range or "").lower().strip()
 
-        # Case 1: Today -> 3-hour bins across today
+        # Case 1: Today -> 24 hourly bins across today (00:00 to 23:00)
         if normalized_range == "today":
             start_local = now_local.replace(hour=0, minute=0, second=0, microsecond=0)
             end_local = start_local + datetime.timedelta(days=1)
@@ -302,27 +302,24 @@ class AnalyticsService:
                 PullRequest.created_at_github <= end_utc
             ).all()
 
-            timeline = []
-            for h in range(0, 24, 3):
-                bin_label = f"{h:02d}:00"
-                bin_start_h = h
-                bin_end_h = h + 3
-                c_count = 0
-                m_count = 0
-                for pr in prs:
-                    if pr.created_at_github:
-                        pr_local = pr.created_at_github.replace(tzinfo=datetime.timezone.utc).astimezone(tz)
-                        if bin_start_h <= pr_local.hour < bin_end_h:
-                            c_count += 1
-                            if pr.status == "MERGED":
-                                m_count += 1
-                timeline.append({
-                    "date": bin_label,
-                    "created": c_count,
-                    "merged": m_count,
-                    "closed_unmerged": 0
-                })
-            return timeline
+            hour_buckets: Dict[int, Dict[str, int]] = {h: {"created": 0, "merged": 0} for h in range(24)}
+            for pr in prs:
+                if pr.created_at_github:
+                    pr_local = pr.created_at_github.replace(tzinfo=datetime.timezone.utc).astimezone(tz)
+                    if pr_local.date() == start_local.date():
+                        hour_buckets[pr_local.hour]["created"] += 1
+                        if pr.status == "MERGED":
+                            hour_buckets[pr_local.hour]["merged"] += 1
+
+            return [
+                {
+                    "date": f"{h:02d}:00",
+                    "created": hour_buckets[h]["created"],
+                    "merged": hour_buckets[h]["merged"],
+                    "closed_unmerged": 0,
+                }
+                for h in range(24)
+            ]
 
         # Case 2: This Week -> daily from Monday to Sunday of current week
         elif normalized_range in ("this_week", "this week"):
