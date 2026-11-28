@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Users,
   GitPullRequest,
@@ -80,22 +80,40 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({ onSelectStudent, onN
   const [activity, setActivity] = useState<ActivityData | null>(null);
   const [dateRange, setDateRange] = useState<string>('');
   const [isLoading, setIsLoading] = useState(true);
+  const requestIdRef = useRef(0);
+  const hasPrefetchedRef = useRef(false);
+
+  const fetchRangeBundle = (range: string) =>
+    Promise.all([
+      api.getDashboardSummary(range || undefined),
+      api.getLeaderboard(6, 'merged', range || undefined),
+      api.getActivity(undefined, range || undefined),
+    ]);
 
   const fetchDashboardData = async () => {
+    const reqId = ++requestIdRef.current;
     setIsLoading(true);
     try {
-      const [sumData, leadData, actData] = await Promise.all([
-        api.getDashboardSummary(dateRange || undefined),
-        api.getLeaderboard(6, 'merged', dateRange || undefined),
-        api.getActivity(undefined, dateRange || undefined),
-      ]);
+      const [sumData, leadData, actData] = await fetchRangeBundle(dateRange);
+      if (reqId !== requestIdRef.current) return;
       setSummary(sumData);
       setLeaderboard(leadData);
       setActivity(actData);
+
+      // Warm all other date ranges in background so switching filters is instant
+      if (!hasPrefetchedRef.current) {
+        hasPrefetchedRef.current = true;
+        const otherRanges = ['today', 'this_week', 'this_month', 'this_year', ''].filter(
+          (r) => r !== dateRange
+        );
+        Promise.allSettled(otherRanges.map((r) => fetchRangeBundle(r)));
+      }
     } catch (err) {
       console.error('Failed to load dashboard data:', err);
     } finally {
-      setIsLoading(false);
+      if (reqId === requestIdRef.current) {
+        setIsLoading(false);
+      }
     }
   };
 
@@ -268,6 +286,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({ onSelectStudent, onN
                     strokeWidth={2.25}
                     fillOpacity={1}
                     fill="url(#colorCreatedForest)"
+                    isAnimationActive={false}
                     dot={activity.timeline.length <= 12 ? { r: 3, strokeWidth: 2, fill: '#ffffff' } : false}
                     activeDot={{ r: 5, strokeWidth: 2, fill: '#ffffff' }}
                   />
@@ -279,6 +298,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({ onSelectStudent, onN
                     strokeWidth={2.25}
                     fillOpacity={1}
                     fill="url(#colorMergedGold)"
+                    isAnimationActive={false}
                     dot={activity.timeline.length <= 12 ? { r: 3, strokeWidth: 2, fill: '#ffffff' } : false}
                     activeDot={{ r: 5, strokeWidth: 2, fill: '#ffffff' }}
                   />

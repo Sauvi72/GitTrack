@@ -297,18 +297,18 @@ class AnalyticsService:
             start_utc = start_local.astimezone(datetime.timezone.utc).replace(tzinfo=None)
             end_utc = end_local.astimezone(datetime.timezone.utc).replace(tzinfo=None)
 
-            prs = self.db.query(PullRequest).filter(
+            rows = self.db.query(PullRequest.created_at_github, PullRequest.status).filter(
                 PullRequest.created_at_github >= start_utc,
                 PullRequest.created_at_github <= end_utc
             ).all()
 
             hour_buckets: Dict[int, Dict[str, int]] = {h: {"created": 0, "merged": 0} for h in range(24)}
-            for pr in prs:
-                if pr.created_at_github:
-                    pr_local = pr.created_at_github.replace(tzinfo=datetime.timezone.utc).astimezone(tz)
+            for created_at, pr_status in rows:
+                if created_at:
+                    pr_local = created_at.replace(tzinfo=datetime.timezone.utc).astimezone(tz)
                     if pr_local.date() == start_local.date():
                         hour_buckets[pr_local.hour]["created"] += 1
-                        if pr.status == "MERGED":
+                        if pr_status == "MERGED":
                             hour_buckets[pr_local.hour]["merged"] += 1
 
             return [
@@ -329,33 +329,36 @@ class AnalyticsService:
             start_utc = start_local.astimezone(datetime.timezone.utc).replace(tzinfo=None)
             end_utc = end_local.astimezone(datetime.timezone.utc).replace(tzinfo=None)
 
-            prs = self.db.query(PullRequest).filter(
+            rows = self.db.query(PullRequest.created_at_github, PullRequest.status).filter(
                 PullRequest.created_at_github >= start_utc,
                 PullRequest.created_at_github <= end_utc
             ).all()
 
             day_names = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
-            timeline = []
+            buckets: Dict[datetime.date, Dict[str, int]] = {}
+            dates_order = []
             for i in range(7):
-                day_dt = start_local + datetime.timedelta(days=i)
-                day_str = day_dt.date().isoformat()
-                label = f"{day_names[i]} ({day_str[5:]})"
-                c_count = 0
-                m_count = 0
-                for pr in prs:
-                    if pr.created_at_github:
-                        pr_local = pr.created_at_github.replace(tzinfo=datetime.timezone.utc).astimezone(tz)
-                        if pr_local.date() == day_dt.date():
-                            c_count += 1
-                            if pr.status == "MERGED":
-                                m_count += 1
-                timeline.append({
+                d = (start_local + datetime.timedelta(days=i)).date()
+                dates_order.append((d, f"{day_names[i]} ({d.isoformat()[5:]})"))
+                buckets[d] = {"created": 0, "merged": 0}
+
+            for created_at, pr_status in rows:
+                if created_at:
+                    d = created_at.replace(tzinfo=datetime.timezone.utc).astimezone(tz).date()
+                    if d in buckets:
+                        buckets[d]["created"] += 1
+                        if pr_status == "MERGED":
+                            buckets[d]["merged"] += 1
+
+            return [
+                {
                     "date": label,
-                    "created": c_count,
-                    "merged": m_count,
-                    "closed_unmerged": 0
-                })
-            return timeline
+                    "created": buckets[d]["created"],
+                    "merged": buckets[d]["merged"],
+                    "closed_unmerged": 0,
+                }
+                for d, label in dates_order
+            ]
 
         # Case 3: This Month -> days from day 1 to end of current month
         elif normalized_range in ("this_month", "this month"):
@@ -365,31 +368,35 @@ class AnalyticsService:
             start_utc = start_local.astimezone(datetime.timezone.utc).replace(tzinfo=None)
             end_utc = end_local.astimezone(datetime.timezone.utc).replace(tzinfo=None)
 
-            prs = self.db.query(PullRequest).filter(
+            rows = self.db.query(PullRequest.created_at_github, PullRequest.status).filter(
                 PullRequest.created_at_github >= start_utc,
                 PullRequest.created_at_github <= end_utc
             ).all()
 
-            timeline = []
-            for d in range(1, num_days + 1):
-                day_dt = start_local.replace(day=d)
-                day_str = day_dt.date().isoformat()
-                c_count = 0
-                m_count = 0
-                for pr in prs:
-                    if pr.created_at_github:
-                        pr_local = pr.created_at_github.replace(tzinfo=datetime.timezone.utc).astimezone(tz)
-                        if pr_local.date() == day_dt.date():
-                            c_count += 1
-                            if pr.status == "MERGED":
-                                m_count += 1
-                timeline.append({
-                    "date": day_str,
-                    "created": c_count,
-                    "merged": m_count,
-                    "closed_unmerged": 0
-                })
-            return timeline
+            buckets = {}
+            dates_order = []
+            for d_num in range(1, num_days + 1):
+                d = start_local.replace(day=d_num).date()
+                dates_order.append((d, d.isoformat()))
+                buckets[d] = {"created": 0, "merged": 0}
+
+            for created_at, pr_status in rows:
+                if created_at:
+                    d = created_at.replace(tzinfo=datetime.timezone.utc).astimezone(tz).date()
+                    if d in buckets:
+                        buckets[d]["created"] += 1
+                        if pr_status == "MERGED":
+                            buckets[d]["merged"] += 1
+
+            return [
+                {
+                    "date": label,
+                    "created": buckets[d]["created"],
+                    "merged": buckets[d]["merged"],
+                    "closed_unmerged": 0,
+                }
+                for d, label in dates_order
+            ]
 
         # Case 4: This Year -> 12 months (Jan..Dec)
         elif normalized_range in ("this_year", "this year"):
@@ -398,30 +405,30 @@ class AnalyticsService:
             start_utc = start_local.astimezone(datetime.timezone.utc).replace(tzinfo=None)
             end_utc = end_local.astimezone(datetime.timezone.utc).replace(tzinfo=None)
 
-            prs = self.db.query(PullRequest).filter(
+            rows = self.db.query(PullRequest.created_at_github, PullRequest.status).filter(
                 PullRequest.created_at_github >= start_utc,
                 PullRequest.created_at_github <= end_utc
             ).all()
 
             month_names = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
-            timeline = []
-            for m in range(1, 13):
-                c_count = 0
-                m_count = 0
-                for pr in prs:
-                    if pr.created_at_github:
-                        pr_local = pr.created_at_github.replace(tzinfo=datetime.timezone.utc).astimezone(tz)
-                        if pr_local.year == now_local.year and pr_local.month == m:
-                            c_count += 1
-                            if pr.status == "MERGED":
-                                m_count += 1
-                timeline.append({
+            month_buckets = {m: {"created": 0, "merged": 0} for m in range(1, 13)}
+            for created_at, pr_status in rows:
+                if created_at:
+                    pr_local = created_at.replace(tzinfo=datetime.timezone.utc).astimezone(tz)
+                    if pr_local.year == now_local.year:
+                        month_buckets[pr_local.month]["created"] += 1
+                        if pr_status == "MERGED":
+                            month_buckets[pr_local.month]["merged"] += 1
+
+            return [
+                {
                     "date": month_names[m - 1],
-                    "created": c_count,
-                    "merged": m_count,
-                    "closed_unmerged": 0
-                })
-            return timeline
+                    "created": month_buckets[m]["created"],
+                    "merged": month_buckets[m]["merged"],
+                    "closed_unmerged": 0,
+                }
+                for m in range(1, 13)
+            ]
 
         # Case 5: Default / All Time / days=30
         effective_days = days or 30
