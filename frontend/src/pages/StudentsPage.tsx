@@ -383,8 +383,8 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({ onSelectStudent }) =
           </table>
         </div>
 
-        {/* Pagination Footer */}
-        {!isLoading && total > 0 && (
+        {/* Pagination Footer — only show once students exceed page capacity */}
+        {!isLoading && (pages > 1 || total > 25) && (
           <div className="px-4 py-3 border-t border-[#ede6db] bg-[#faf6ee]/50 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-[#516358]">
             <div className="flex items-center gap-3">
               <span>
