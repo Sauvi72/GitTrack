@@ -210,6 +210,26 @@ npm run build
 
 ---
 
-## 9. License
+## 9. Free-Tier Scalable Architecture (500–1,000 Students)
+
+OpenTrack runs on a 100% free-tier stack:
+- **Frontend:** Vercel (Keep-alive tabs, server-side pagination at 50 rows/page, 300ms search debounce, 5-minute GET cache)
+- **Backend API:** Render Free Web Service (Stateless FastAPI — no continuous background sync loop)
+- **Database:** Neon Free PostgreSQL (Pooled connection, `sync_jobs` persistent queue, composite indexes)
+- **Background Sync:** GitHub Actions (`.github/workflows/student-sync.yml` running `scripts/sync_batch.py`)
+
+### Required GitHub Repository Secrets
+Add these under **Settings → Secrets and variables → Actions**:
+- `DATABASE_URL` — Neon Pooled PostgreSQL connection string (same DB used by Render)
+- `GH_PAT` — GitHub Personal Access Token (`public_repo` / `read:user`)
+
+### Scheduled & Manual Sync
+- **Scheduled:** Runs every 15 minutes (`7,22,37,52 * * * *` UTC) via `opentrack-sync` concurrency group (`cancel-in-progress: false`).
+- **Manual:** Trigger via **Actions → OpenTrack Student Sync → Run workflow** (configurable `batch_size` and `max_runtime_seconds`).
+- **Recovery:** Jobs use 15-minute leases (`locked_until`). Interrupted runs automatically release expired leases for the next execution.
+
+---
+
+## 10. License
 
 OpenTrack is distributed under the MIT License.

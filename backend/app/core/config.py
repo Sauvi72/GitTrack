@@ -31,8 +31,8 @@ class Settings(BaseSettings):
     # Timezone
     DEFAULT_TIMEZONE: str = "Asia/Kolkata"
 
-    # Automated Background Synchronization
-    AUTO_SYNC_ENABLED: bool = True
+    # Automated Background Synchronization (handled externally by GitHub Actions)
+    AUTO_SYNC_ENABLED: bool = False
     AUTO_SYNC_INTERVAL_MINUTES: int = 30
 
     # CORS

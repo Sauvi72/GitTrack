@@ -172,7 +172,7 @@ def test_track_accounts_and_see_prs_created_today_with_all_details(client, db_se
     # 3. VERIFY: "see how many Pull Requests each account has created today"
     students_res = client.get("/api/students")
     assert students_res.status_code == 200
-    all_students = {s["github_username"]: s for s in students_res.json()}
+    all_students = {s["github_username"]: s for s in students_res.json()["items"]}
 
     # Verify Student A (Alex)
     assert "frontend_dev_student" in all_students

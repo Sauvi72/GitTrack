@@ -14,7 +14,6 @@ from app.api.sync import router as sync_router
 from app.api.pull_requests import router as pull_requests_router
 from app.api.dashboard import router as dashboard_router
 from app.api.reports import router as reports_router
-from app.services.scheduler import start_scheduler, stop_scheduler
 
 logging.basicConfig(
     level=logging.INFO,
@@ -27,8 +26,12 @@ pwd_context = PasswordHash.recommended()
 
 def seed_initial_data():
     """Seeds initial teacher and default global tracking scope if not present."""
+    from sqlalchemy import text
     try:
         Base.metadata.create_all(bind=engine)
+        with engine.begin() as conn:
+            conn.execute(text("CREATE INDEX IF NOT EXISTS ix_students_active_created ON students (is_active, created_at DESC)"))
+            conn.execute(text("CREATE INDEX IF NOT EXISTS ix_pr_updated_github ON pull_requests (updated_at_github)"))
     except Exception as e:
         logger.critical("Failed to create tables or reach database: %s", e, exc_info=True)
         return
@@ -72,9 +75,7 @@ def seed_initial_data():
 async def lifespan(app: FastAPI):
     logger.info("Starting OpenTrack API...")
     seed_initial_data()
-    start_scheduler()
     yield
-    stop_scheduler()
     logger.info("Shutting down OpenTrack API...")
 
 

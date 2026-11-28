@@ -1,6 +1,7 @@
 import {
   Teacher,
   Student,
+  PaginatedStudents,
   PullRequest,
   TrackingScope,
   SyncLog,
@@ -22,7 +23,7 @@ export class ApiError extends Error {
   }
 }
 
-const CACHE_TTL_MS = 60_000;
+const CACHE_TTL_MS = 300_000;
 const responseCache = new Map<string, { data: unknown; expiresAt: number }>();
 
 export function invalidateApiCache() {
@@ -107,20 +108,28 @@ export const api = {
     }),
 
   // Students
-  getStudents: (params?: {
-    q?: string;
-    is_active?: boolean;
-    date_range?: string;
-    date_from?: string;
-    date_to?: string;
-  }) => {
+  getStudents: (
+    params?: {
+      q?: string;
+      is_active?: boolean;
+      date_range?: string;
+      date_from?: string;
+      date_to?: string;
+      page?: number;
+      limit?: number;
+    },
+    signal?: AbortSignal
+  ) => {
     const query = new URLSearchParams();
     if (params?.q) query.set('q', params.q);
     if (params?.is_active !== undefined) query.set('is_active', String(params.is_active));
     if (params?.date_range) query.set('date_range', params.date_range);
     if (params?.date_from) query.set('date_from', params.date_from);
     if (params?.date_to) query.set('date_to', params.date_to);
-    return request<Student[]>(`/students?${query.toString()}`);
+    if (params?.page !== undefined) query.set('page', String(params.page));
+    if (params?.limit !== undefined) query.set('limit', String(params.limit));
+    const qStr = query.toString();
+    return request<PaginatedStudents>(`/students${qStr ? `?${qStr}` : ''}`, { signal });
   },
   getStudent: (id: number) => request<Student>(`/students/${id}`),
   createStudent: (github_username: string, display_name?: string, sync_now = true) =>

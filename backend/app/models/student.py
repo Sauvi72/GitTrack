@@ -20,6 +20,7 @@ class Student(Base):
     # Relationships
     pull_requests = relationship("PullRequest", back_populates="student", cascade="all, delete-orphan")
     sync_logs = relationship("SyncLog", back_populates="student", cascade="all, delete-orphan")
+    sync_jobs = relationship("SyncJob", back_populates="student", cascade="all, delete-orphan")
 
     def __repr__(self) -> str:
         return f"<Student id={self.id} username={self.github_username}>"

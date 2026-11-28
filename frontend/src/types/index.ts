@@ -27,6 +27,14 @@ export interface Student {
   closed_unmerged_today: number;
 }
 
+export interface PaginatedStudents {
+  items: Student[];
+  total: number;
+  page: number;
+  limit: number;
+  pages: number;
+}
+
 export interface PullRequest {
   id: number;
   github_id: number;

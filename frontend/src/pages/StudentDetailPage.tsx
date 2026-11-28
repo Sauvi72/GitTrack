@@ -31,7 +31,7 @@ export const StudentDetailPage: React.FC<StudentDetailPageProps> = ({ studentId,
   const [stats, setStats] = useState<StudentStatistics | null>(null);
   const [prs, setPrs] = useState<PullRequest[]>([]);
   const [statusFilter, setStatusFilter] = useState<string>('');
-  
+
   // Date filter presets: 'today', '7d', 'this_week', 'this_month', 'this_year', '', 'custom'
   const [timeframe, setTimeframe] = useState<string>('');
   const [filterBy, setFilterBy] = useState<'created' | 'merged'>('created');
@@ -168,13 +168,12 @@ export const StudentDetailPage: React.FC<StudentDetailPageProps> = ({ studentId,
       {/* Notification Banner */}
       {message && (
         <div
-          className={`p-3.5 rounded-2xl border text-xs flex items-center justify-between shadow-xs animate-in fade-in duration-200 ${
-            message.type === 'success'
+          className={`p-3.5 rounded-2xl border text-xs flex items-center justify-between shadow-xs animate-in fade-in duration-200 ${message.type === 'success'
               ? 'bg-[#eaf4ed] border-[#d6ecdc] text-[#1e613b]'
               : message.type === 'error'
-              ? 'bg-[#fef2f2] border-[#fee2e2] text-[#991b1b]'
-              : 'bg-[#fdf3e5] border-[#f8e4c7] text-[#b87320]'
-          }`}
+                ? 'bg-[#fef2f2] border-[#fee2e2] text-[#991b1b]'
+                : 'bg-[#fdf3e5] border-[#f8e4c7] text-[#b87320]'
+            }`}
         >
           <div className="flex items-center gap-2">
             {message.type === 'success' ? (
@@ -419,11 +418,10 @@ export const StudentDetailPage: React.FC<StudentDetailPageProps> = ({ studentId,
               <button
                 key={st}
                 onClick={() => setStatusFilter(st)}
-                className={`px-3 py-1 rounded-lg transition-all ${
-                  statusFilter === st
+                className={`px-3 py-1 rounded-lg transition-all ${statusFilter === st
                     ? 'bg-white text-slate-900 font-semibold shadow-xs'
                     : 'text-slate-500 hover:text-slate-900'
-                }`}
+                  }`}
               >
                 {st === '' ? 'All' : st === 'CLOSED_UNMERGED' ? 'Closed Unmerged' : st}
               </button>
@@ -492,8 +490,8 @@ export const StudentDetailPage: React.FC<StudentDetailPageProps> = ({ studentId,
                       {pr.merged_at
                         ? new Date(pr.merged_at).toLocaleDateString()
                         : pr.closed_at
-                        ? new Date(pr.closed_at).toLocaleDateString()
-                        : '—'}
+                          ? new Date(pr.closed_at).toLocaleDateString()
+                          : '—'}
                     </td>
                   </tr>
                 ))

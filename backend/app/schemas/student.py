@@ -1,6 +1,7 @@
 from pydantic import BaseModel, Field, ConfigDict
-from typing import Optional
+from typing import Optional, List
 from datetime import datetime
+import math
 
 
 class StudentBase(BaseModel):
@@ -42,3 +43,17 @@ class StudentResponse(BaseModel):
     merged_today: int = 0
     open_today: int = 0
     closed_unmerged_today: int = 0
+
+
+class PaginatedStudentResponse(BaseModel):
+    """Paginated response for GET /api/students."""
+    items: List[StudentResponse]
+    total: int
+    page: int
+    limit: int
+    pages: int
+
+    @classmethod
+    def build(cls, items: List[StudentResponse], total: int, page: int, limit: int) -> "PaginatedStudentResponse":
+        pages = math.ceil(total / limit) if limit > 0 else 0
+        return cls(items=items, total=total, page=page, limit=limit, pages=pages)

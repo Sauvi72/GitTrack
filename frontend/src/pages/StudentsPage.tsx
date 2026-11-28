@@ -1,15 +1,12 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Search,
   UserPlus,
   RefreshCw,
   ExternalLink,
   ChevronRight,
+  ChevronLeft,
   Trash2,
-  CheckCircle2,
-  AlertCircle,
-  GitMerge,
-  GitPullRequest,
   X,
 } from 'lucide-react';
 import { api } from '../services/api';
@@ -23,27 +20,83 @@ interface StudentsPageProps {
 export const StudentsPage: React.FC<StudentsPageProps> = ({ onSelectStudent }) => {
   const [students, setStudents] = useState<Student[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
+  const [page, setPage] = useState(1);
+  const [limit, setLimit] = useState(50);
+  const [total, setTotal] = useState(0);
+  const [pages, setPages] = useState(0);
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
+  const [isFetching, setIsFetching] = useState(false);
   const [syncingMap, setSyncingMap] = useState<Record<number, boolean>>({});
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
-  const fetchStudents = async (showLoading = false) => {
-    if (showLoading) setIsLoading(true);
+  const isInitialMount = useRef(true);
+  const abortControllerRef = useRef<AbortController | null>(null);
+
+  const fetchStudents = async (
+    targetPage = page,
+    targetLimit = limit,
+    targetQuery = searchQuery,
+    showFullLoading = false
+  ) => {
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+    }
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
+    if (showFullLoading) {
+      setIsLoading(true);
+    } else {
+      setIsFetching(true);
+    }
+
     try {
-      const data = await api.getStudents({ q: searchQuery || undefined });
-      setStudents(data);
-    } catch (err) {
+      const data = await api.getStudents(
+        {
+          q: targetQuery.trim() || undefined,
+          page: targetPage,
+          limit: targetLimit,
+        },
+        controller.signal
+      );
+      if (controller.signal.aborted) return;
+      setStudents(data.items);
+      setTotal(data.total);
+      setPages(data.pages);
+      setPage(data.page);
+    } catch (err: any) {
+      if (err?.name === 'AbortError') return;
       console.error('Failed to fetch students:', err);
     } finally {
-      if (showLoading) setIsLoading(false);
+      if (!controller.signal.aborted) {
+        setIsLoading(false);
+        setIsFetching(false);
+      }
     }
   };
 
+  // Immediate initial load on mount (no artificial delay)
   useEffect(() => {
+    fetchStudents(1, limit, '', true);
+    return () => {
+      abortControllerRef.current?.abort();
+    };
+  }, []);
+
+  // Debounced search only when searchQuery changes after initial mount
+  useEffect(() => {
+    if (isInitialMount.current) {
+      isInitialMount.current = false;
+      return;
+    }
+
+    const delay = searchQuery === '' ? 0 : 300;
     const timer = setTimeout(() => {
-      fetchStudents(students.length === 0);
-    }, 200);
+      setPage(1);
+      fetchStudents(1, limit, searchQuery, false);
+    }, delay);
+
     return () => clearTimeout(timer);
   }, [searchQuery]);
 
@@ -66,7 +119,7 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({ onSelectStudent }) =
           setSyncingMap(newMap);
         } else {
           setSyncingMap({});
-          fetchStudents(false);
+          fetchStudents(page, limit, searchQuery, false);
         }
       } catch (err) {
         // Polling error silently ignored
@@ -168,6 +221,12 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({ onSelectStudent }) =
 
       {/* Table */}
       <div className="bg-white rounded-2xl border border-[#ede6db] overflow-hidden shadow-xs">
+        {isFetching && (
+          <div className="px-4 py-1.5 bg-[#faf6ee] border-b border-[#ede6db] text-xs font-medium text-[#516358] flex items-center gap-2">
+            <RefreshCw className="w-3.5 h-3.5 animate-spin text-[#0d3824]" />
+            <span>Updating results...</span>
+          </div>
+        )}
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
@@ -323,14 +382,96 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({ onSelectStudent }) =
             </tbody>
           </table>
         </div>
+
+        {/* Pagination Footer */}
+        {!isLoading && total > 0 && (
+          <div className="px-4 py-3 border-t border-[#ede6db] bg-[#faf6ee]/50 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-[#516358]">
+            <div className="flex items-center gap-3">
+              <span>
+                Showing <strong className="text-[#11241a]">{(page - 1) * limit + 1}</strong>–
+                <strong className="text-[#11241a]">{Math.min(page * limit, total)}</strong> of{' '}
+                <strong className="text-[#11241a]">{total}</strong> students
+              </span>
+              <select
+                aria-label="Students per page"
+                value={limit}
+                onChange={(e) => {
+                  const newLimit = Number(e.target.value);
+                  setLimit(newLimit);
+                  setPage(1);
+                  fetchStudents(1, newLimit, searchQuery, false);
+                }}
+                className="px-2 py-1 rounded-lg border border-[#ede6db] bg-white text-[#11241a] font-semibold focus:outline-none focus:ring-2 focus:ring-[#0d3824]/20"
+              >
+                <option value={25}>25 / page</option>
+                <option value={50}>50 / page</option>
+                <option value={100}>100 / page</option>
+              </select>
+            </div>
+
+            {pages > 1 && (
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={page <= 1 || isFetching}
+                  onClick={() => fetchStudents(page - 1, limit, searchQuery, false)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#ede6db] bg-white text-[#11241a] font-semibold hover:bg-[#faf6ee] disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                  <span>Prev</span>
+                </button>
+
+                {Array.from({ length: pages }, (_, i) => i + 1)
+                  .filter((p) => p === 1 || p === pages || Math.abs(p - page) <= 1)
+                  .reduce<(number | 'ellipsis')[]>((acc, p, idx, arr) => {
+                    if (idx > 0 && p - arr[idx - 1] > 1) acc.push('ellipsis');
+                    acc.push(p);
+                    return acc;
+                  }, [])
+                  .map((item, idx) =>
+                    item === 'ellipsis' ? (
+                      <span key={`e-${idx}`} className="px-1.5 text-slate-400">
+                        …
+                      </span>
+                    ) : (
+                      <button
+                        key={item}
+                        type="button"
+                        disabled={isFetching}
+                        onClick={() => fetchStudents(item, limit, searchQuery, false)}
+                        className={`min-w-[28px] px-2 py-1.5 rounded-lg font-bold transition-colors ${
+                          item === page
+                            ? 'bg-[#0d3824] text-white'
+                            : 'border border-[#ede6db] bg-white text-[#11241a] hover:bg-[#faf6ee]'
+                        }`}
+                      >
+                        {item}
+                      </button>
+                    )
+                  )}
+
+                <button
+                  type="button"
+                  disabled={page >= pages || isFetching}
+                  onClick={() => fetchStudents(page + 1, limit, searchQuery, false)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#ede6db] bg-white text-[#11241a] font-semibold hover:bg-[#faf6ee] disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                >
+                  <span>Next</span>
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       <AddStudentModal
         isOpen={isAddModalOpen}
         onClose={() => setIsAddModalOpen(false)}
-        onStudentAdded={(newStudent) =>
-          setStudents((prev) => [newStudent, ...prev.filter((s) => s.id !== newStudent.id)])
-        }
+        onStudentAdded={(newStudent) => {
+          setStudents((prev) => [newStudent, ...prev.filter((s) => s.id !== newStudent.id)].slice(0, limit));
+          setTotal((t) => t + 1);
+        }}
       />
     </div>
   );

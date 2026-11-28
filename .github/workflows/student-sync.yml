@@ -1,0 +1,54 @@
+name: OpenTrack Student Sync
+
+on:
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+  workflow_dispatch:
+    inputs:
+      batch_size:
+        description: 'Max students to process in this run'
+        required: false
+        default: '80'
+      max_runtime_seconds:
+        description: 'Max execution time budget in seconds'
+        required: false
+        default: '600'
+
+concurrency:
+  group: opentrack-sync
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  sync:
+    name: Batch Sync Students
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+          cache-dependency-path: scripts/requirements.txt
+
+      - name: Install sync dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r scripts/requirements.txt
+
+      - name: Run batch sync engine
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          GITHUB_TOKEN: ${{ secrets.GH_PAT }}
+          SYNC_BATCH_SIZE: ${{ github.event.inputs.batch_size || '80' }}
+          SYNC_INTERVAL_MINUTES: '240'
+          MAX_RUNTIME_SECONDS: ${{ github.event.inputs.max_runtime_seconds || '600' }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+        run: python scripts/sync_batch.py

@@ -12,6 +12,7 @@ export const App: React.FC = () => {
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(false);
   const [isInitializing, setIsInitializing] = useState<boolean>(true);
   const [currentTab, setCurrentTab] = useState<string>('overview');
+  const [studentsEverVisited, setStudentsEverVisited] = useState<boolean>(false);
   const [selectedStudentId, setSelectedStudentId] = useState<number | null>(null);
 
   const checkAuth = async () => {
@@ -88,6 +89,7 @@ export const App: React.FC = () => {
         currentTab={selectedStudentId ? 'students' : currentTab}
         onSelectTab={(tab) => {
           setSelectedStudentId(null);
+          if (tab === 'students') setStudentsEverVisited(true);
           setCurrentTab(tab);
         }}
       />
@@ -98,13 +100,22 @@ export const App: React.FC = () => {
             studentId={selectedStudentId}
             onBack={() => setSelectedStudentId(null)}
           />
-        ) : currentTab === 'overview' ? (
+        ) : null}
+
+        <div className={!selectedStudentId && currentTab === 'overview' ? '' : 'hidden'}>
           <OverviewPage
             onSelectStudent={(id) => setSelectedStudentId(id)}
-            onNavigateTab={(tab) => setCurrentTab(tab)}
+            onNavigateTab={(tab) => {
+              if (tab === 'students') setStudentsEverVisited(true);
+              setCurrentTab(tab);
+            }}
           />
-        ) : (
-          <StudentsPage onSelectStudent={(id) => setSelectedStudentId(id)} />
+        </div>
+
+        {studentsEverVisited && (
+          <div className={!selectedStudentId && currentTab === 'students' ? '' : 'hidden'}>
+            <StudentsPage onSelectStudent={(id) => setSelectedStudentId(id)} />
+          </div>
         )}
       </main>
     </div>

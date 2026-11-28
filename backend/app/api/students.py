@@ -7,7 +7,7 @@ from sqlalchemy import func, case
 from app.database.session import get_db
 from app.models.student import Student
 from app.models.pull_request import PullRequest
-from app.schemas.student import StudentCreate, StudentUpdate, StudentResponse
+from app.schemas.student import StudentCreate, StudentUpdate, StudentResponse, PaginatedStudentResponse, PaginatedStudentResponse
 from app.services.github_client import (
     GitHubClient,
     GitHubUserNotFoundError,
@@ -124,30 +124,52 @@ def enrich_student_metrics(
     )[0]
 
 
-@router.get("", response_model=List[StudentResponse])
+@router.get("", response_model=PaginatedStudentResponse)
 def get_students(
     q: Optional[str] = Query(None, description="Search by username or display name"),
     is_active: Optional[bool] = Query(None, description="Filter by active status"),
     date_range: Optional[str] = Query(None, description="Timeframe filter (today, this_week, this_month, etc.)"),
     date_from: Optional[str] = Query(None, description="Start date YYYY-MM-DD"),
     date_to: Optional[str] = Query(None, description="End date YYYY-MM-DD"),
+    page: int = Query(1, ge=1, description="Page number (1-based)"),
+    limit: int = Query(50, ge=1, le=100, description="Students per page (25, 50, or 100)"),
     db: Session = Depends(get_db)
 ):
-    """Retrieve all students with their calculated contribution metrics."""
-    query = db.query(Student)
+    """Retrieve students with their contribution metrics — paginated."""
+    # Clamp limit to allowed values
+    limit = min(limit, 100)
+
+    base_query = db.query(Student)
 
     if is_active is not None:
-        query = query.filter(Student.is_active == is_active)
+        base_query = base_query.filter(Student.is_active == is_active)
 
     if q:
         search_filter = f"%{q.strip().lower()}%"
-        query = query.filter(
+        base_query = base_query.filter(
             (func.lower(Student.github_username).like(search_filter)) |
             (func.lower(Student.display_name).like(search_filter))
         )
 
-    students = query.order_by(Student.created_at.desc()).all()
-    return enrich_students_batch(students, db, date_range=date_range, date_from=date_from, date_to=date_to)
+    # Deterministic stable sort
+    base_query = base_query.order_by(Student.created_at.desc(), Student.id.asc())
+
+    total = base_query.count()
+    students = base_query.offset((page - 1) * limit).limit(limit).all()
+
+    enriched = enrich_students_batch(
+        students, db,
+        date_range=date_range,
+        date_from=date_from,
+        date_to=date_to
+    )
+
+    return PaginatedStudentResponse.build(
+        items=[StudentResponse(**s) for s in enriched],
+        total=total,
+        page=page,
+        limit=limit,
+    )
 
 
 @router.post("", response_model=StudentResponse, status_code=status.HTTP_201_CREATED)
