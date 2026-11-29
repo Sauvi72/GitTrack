@@ -46,9 +46,15 @@ class SyncJob(Base):
     student = relationship("Student", back_populates="sync_jobs")
 
     __table_args__ = (
-        # Prevent duplicate pending/running jobs for same student+type
-        UniqueConstraint("student_id", "job_type", "status",
-                         name="uq_sync_job_student_type_status"),
+        # Only prevent duplicate active (pending/running) jobs; completed/failed history is allowed
+        Index(
+            "uq_sync_job_active",
+            "student_id",
+            "job_type",
+            unique=True,
+            postgresql_where=Column("status").in_(["pending", "running"]),
+            sqlite_where=Column("status").in_(["pending", "running"]),
+        ),
         Index("ix_sync_jobs_status_priority", "status", "priority", "available_at"),
     )
 

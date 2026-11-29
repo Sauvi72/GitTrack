@@ -102,3 +102,37 @@ def test_batch_sync_reclaims_expired_leases_and_handles_rate_limit(db_session, m
     db_session.refresh(stale_job)
     assert stale_job.status == "pending"
     assert stale_job.locked_by is None
+
+
+def test_batch_sync_allows_multiple_completed_jobs_for_same_student(db_session, monkeypatch):
+    s = Student(
+        github_username="repeat_sync_user",
+        profile_url="https://github.com/repeat_sync_user",
+        is_active=True,
+    )
+    db_session.add(s)
+    db_session.commit()
+
+    monkeypatch.setattr(
+        SyncService,
+        "sync_student",
+        lambda self, student_id, force_full=False: {"status": "SUCCESS", "new_prs": 0, "updated_prs": 0},
+    )
+
+    old = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None) - datetime.timedelta(hours=10)
+    j1 = SyncJob(student_id=s.id, job_type="incremental_sync", status="completed", available_at=old, created_at=old, completed_at=old)
+    j2 = SyncJob(student_id=s.id, job_type="incremental_sync", priority=100, status="pending", available_at=old, created_at=old)
+    db_session.add_all([j1, j2])
+    db_session.commit()
+
+    summary = run_batch(
+        db=db_session,
+        github_client=GitHubClient(token="fake"),
+        batch_size=10,
+        interval_minutes=240,
+        max_runtime_seconds=60,
+        runner_id="repeat-runner",
+    )
+    assert summary["failed"] == 0
+    db_session.refresh(j2)
+    assert j2.status == "completed"

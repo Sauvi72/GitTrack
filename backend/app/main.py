@@ -32,6 +32,12 @@ def seed_initial_data():
         with engine.begin() as conn:
             conn.execute(text("CREATE INDEX IF NOT EXISTS ix_students_active_created ON students (is_active, created_at DESC)"))
             conn.execute(text("CREATE INDEX IF NOT EXISTS ix_pr_updated_github ON pull_requests (updated_at_github)"))
+            if engine.dialect.name == "postgresql":
+                conn.execute(text("ALTER TABLE sync_jobs DROP CONSTRAINT IF EXISTS uq_sync_job_student_type_status"))
+                conn.execute(text(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS uq_sync_job_active "
+                    "ON sync_jobs (student_id, job_type) WHERE status IN ('pending', 'running')"
+                ))
     except Exception as e:
         logger.critical("Failed to create tables or reach database: %s", e, exc_info=True)
         return

@@ -208,6 +208,8 @@ def run_batch(
     service = SyncService(db=db, github_client=github_client)
 
     for idx, job in enumerate(jobs):
+        job_id = job.id
+        job_student_id = job.student_id
         elapsed = time.monotonic() - start_time
         if elapsed >= max_runtime_seconds:
             logger.warning(
@@ -226,7 +228,7 @@ def run_batch(
 
         try:
             force_full = job.job_type == "full_sync"
-            result = service.sync_student(job.student_id, force_full=force_full)
+            result = service.sync_student(job_student_id, force_full=force_full)
             job.status = "completed" if result.get("status") in ("SUCCESS", "PARTIAL") else "failed"
             job.completed_at = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
             job.locked_by = None
@@ -238,7 +240,8 @@ def run_batch(
             else:
                 summary["failed"] += 1
         except GitHubRateLimitError as rate_err:
-            logger.warning("GitHub rate limit hit during job %d: %s", job.id, rate_err)
+            db.rollback()
+            logger.warning("GitHub rate limit hit during job %d: %s", job_id, rate_err)
             summary["rate_limited"] = True
             reset_dt = (
                 datetime.datetime.fromtimestamp(rate_err.reset_time, tz=datetime.timezone.utc).replace(tzinfo=None)
@@ -255,19 +258,22 @@ def run_batch(
             db.commit()
             break
         except Exception as exc:
-            logger.error("Sync job %d (student %d) failed: %s", job.id, job.student_id, exc)
-            backoff_mins = min(60, 2 ** min(job.attempts, 5))
-            now_err = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
-            if job.attempts >= 3:
-                job.status = "failed"
-                job.completed_at = now_err
-            else:
-                job.status = "pending"
-                job.available_at = now_err + datetime.timedelta(minutes=backoff_mins)
-            job.locked_by = None
-            job.locked_until = None
-            job.last_error = str(exc)
-            db.commit()
+            db.rollback()
+            logger.error("Sync job %d (student %d) failed: %s", job_id, job_student_id, exc)
+            failed_job = db.query(SyncJob).filter(SyncJob.id == job_id).first()
+            if failed_job:
+                backoff_mins = min(60, 2 ** min(failed_job.attempts, 5))
+                now_err = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+                if failed_job.attempts >= 3:
+                    failed_job.status = "failed"
+                    failed_job.completed_at = now_err
+                else:
+                    failed_job.status = "pending"
+                    failed_job.available_at = now_err + datetime.timedelta(minutes=backoff_mins)
+                failed_job.locked_by = None
+                failed_job.locked_until = None
+                failed_job.last_error = str(exc)
+                db.commit()
             summary["failed"] += 1
 
     logger.info("Batch sync summary: %s", summary)
@@ -293,6 +299,13 @@ def main() -> int:
         engine_kwargs["pool_recycle"] = 300
 
     engine = create_engine(db_url, **engine_kwargs)
+    if not db_url.startswith("sqlite"):
+        with engine.begin() as conn:
+            conn.execute(text("ALTER TABLE sync_jobs DROP CONSTRAINT IF EXISTS uq_sync_job_student_type_status"))
+            conn.execute(text(
+                "CREATE UNIQUE INDEX IF NOT EXISTS uq_sync_job_active "
+                "ON sync_jobs (student_id, job_type) WHERE status IN ('pending', 'running')"
+            ))
     SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine, future=True)
 
     db = SessionLocal()
