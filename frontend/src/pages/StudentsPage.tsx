@@ -32,6 +32,18 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({ onSelectStudent }) =
 
   const isInitialMount = useRef(true);
   const abortControllerRef = useRef<AbortController | null>(null);
+  const allStudentsRef = useRef<Student[] | null>(null);
+  const unfilteredTotalRef = useRef<number>(0);
+
+  const filterLocally = (list: Student[], query: string) => {
+    const q = query.trim().toLowerCase();
+    if (!q) return list;
+    return list.filter(
+      (s) =>
+        s.github_username.toLowerCase().includes(q) ||
+        (s.display_name && s.display_name.toLowerCase().includes(q))
+    );
+  };
 
   const fetchStudents = async (
     targetPage = page,
@@ -52,15 +64,22 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({ onSelectStudent }) =
     }
 
     try {
+      const cleanQuery = targetQuery.trim();
       const data = await api.getStudents(
         {
-          q: targetQuery.trim() || undefined,
+          q: cleanQuery || undefined,
           page: targetPage,
           limit: targetLimit,
         },
         controller.signal
       );
       if (controller.signal.aborted) return;
+
+      if (!cleanQuery) {
+        unfilteredTotalRef.current = data.total;
+        allStudentsRef.current = data.total <= targetLimit ? data.items : null;
+      }
+
       setStudents(data.items);
       setTotal(data.total);
       setPages(data.pages);
@@ -76,7 +95,7 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({ onSelectStudent }) =
     }
   };
 
-  // Immediate initial load on mount (no artificial delay)
+  // Immediate initial load on mount (hits prefetched cache when available)
   useEffect(() => {
     fetchStudents(1, limit, '', true);
     return () => {
@@ -84,14 +103,23 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({ onSelectStudent }) =
     };
   }, []);
 
-  // Debounced search only when searchQuery changes after initial mount
+  // Instant client-side search when all students fit on 1 page; 200ms debounced server search for 50+ students
   useEffect(() => {
     if (isInitialMount.current) {
       isInitialMount.current = false;
       return;
     }
 
-    const delay = searchQuery === '' ? 0 : 300;
+    if (allStudentsRef.current !== null && unfilteredTotalRef.current <= limit) {
+      const filtered = filterLocally(allStudentsRef.current, searchQuery);
+      setStudents(filtered);
+      setTotal(filtered.length);
+      setPages(filtered.length > 0 ? 1 : 0);
+      setPage(1);
+      return;
+    }
+
+    const delay = searchQuery === '' ? 0 : 200;
     const timer = setTimeout(() => {
       setPage(1);
       fetchStudents(1, limit, searchQuery, false);
@@ -469,6 +497,7 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({ onSelectStudent }) =
         isOpen={isAddModalOpen}
         onClose={() => setIsAddModalOpen(false)}
         onStudentAdded={(newStudent) => {
+          allStudentsRef.current = null;
           setStudents((prev) => [newStudent, ...prev.filter((s) => s.id !== newStudent.id)].slice(0, limit));
           setTotal((t) => t + 1);
         }}

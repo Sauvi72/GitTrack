@@ -100,13 +100,16 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({ onSelectStudent, onN
       setLeaderboard(leadData);
       setActivity(actData);
 
-      // Warm all other date ranges in background so switching filters is instant
+      // Warm all other date ranges + first page of Student Directory in background
       if (!hasPrefetchedRef.current) {
         hasPrefetchedRef.current = true;
         const otherRanges = ['today', 'this_week', 'this_month', 'this_year', ''].filter(
           (r) => r !== dateRange
         );
-        Promise.allSettled(otherRanges.map((r) => fetchRangeBundle(r)));
+        Promise.allSettled([
+          ...otherRanges.map((r) => fetchRangeBundle(r)),
+          api.getStudents({ page: 1, limit: 50 }),
+        ]);
       }
     } catch (err) {
       console.error('Failed to load dashboard data:', err);
