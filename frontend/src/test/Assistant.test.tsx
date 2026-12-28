@@ -63,3 +63,45 @@ it('sends custom questions with the current profile, handles limits and clears t
   fireEvent.keyDown(ask, { key: 'Escape' });
   expect(screen.queryByRole('dialog')).toBeNull();
 });
+
+it('shows a linked comparison with a transparent score and source rounds, without vendor labels', async () => {
+  const counts = { total: 3, merged: 1, open: 2, closed: 0 };
+  const person = {
+    ...counts, synced_at: '2026-12-28T08:00:00Z', owners: 1, repositories: 2,
+    external_merged: 1, external_closed: 0, merge_rate: 33.3, score: 4,
+    examples: [{ repo: 'meshery/meshery', number: 17, title: 'Add a test', merged: true }],
+  };
+  const comparison = {
+    students: [
+      { ...person, name: 'Alex', username: 'alex', id: 5 },
+      { ...person, name: 'Sam', username: 'sam', id: 7, score: null, merge_rate: null, synced_at: null, total: 0, examples: [] },
+    ],
+    owners: [{ name: 'meshery', activity: { 5: counts }, programs: {
+      gsoc: { '2026': 'meshery' }, lfx: { '2025 Term 2': '2025-term-2-june---august' },
+    } }],
+    owner_count: 1,
+  };
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({
+    answer: 'Student comparison · last 7 days', source: 'Groq', comparison,
+    rows: [{ label: 'Old summary', value: '3 created' }],
+  })));
+  const select = vi.fn();
+  render(<Assistant studentId={null} onSelect={select} />);
+  const input = await open();
+  fireEvent.change(input, { target: { value: 'Alex vs Sam last 7 days' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Send question' }));
+  expect(await screen.findByRole('table', { name: 'Contribution comparison' })).toHaveTextContent('4.0 / 5');
+  expect(screen.getByRole('table', { name: 'PRs by external owner' })).toHaveTextContent('1 of 3');
+  expect(screen.getByRole('table', { name: 'Program participation' })).toHaveTextContent('Outreachy');
+  expect(screen.getByText('33.3%')).toBeInTheDocument();
+  expect(screen.queryByText(/Groq|120B|Old summary/i)).toBeNull();
+  expect(screen.getByText('Small sample')).toBeInTheDocument();
+  fireEvent.click(screen.getByText('Review pull requests behind the scores'));
+  expect(screen.getByRole('link', { name: /meshery\/meshery#17/ })).toHaveAttribute('href',
+    'https://github.com/meshery/meshery/pull/17');
+  fireEvent.click(screen.getByRole('button', { name: 'meshery' }));
+  expect(screen.getByRole('link', { name: '2026' })).toHaveAttribute('href',
+    'https://summerofcode.withgoogle.com/archive/2026/organizations/meshery');
+  fireEvent.click(screen.getAllByRole('button', { name: '@alex' })[0]);
+  expect(select).toHaveBeenCalledWith(5);
+});

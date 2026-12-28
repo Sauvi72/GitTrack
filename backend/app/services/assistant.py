@@ -1,5 +1,6 @@
 """Bounded, read-only reports. Only these SQLAlchemy expressions can be selected by the model."""
 import datetime
+import re
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
@@ -11,6 +12,7 @@ from app.models.pull_request import PullRequest as PR
 from app.models.student import Student
 from app.services.analytics_service import get_timezone_bounds
 from app.services.dashboard_cache import cached_dashboard
+from app.services.comparison import comparison
 
 
 class Plan(BaseModel):
@@ -24,6 +26,21 @@ class Plan(BaseModel):
 
 
 def shortcut(question: str) -> Plan | None:
+    # Recognize direct comparisons without a model round trip, even when the quota is exhausted.
+    match = re.fullmatch(
+        r"(?:compare\s+)?(@?[\w.-]+(?:\s+[\w.-]+){0,3}?)\s+(?:vs\.?|versus)\s+"
+        r"(@?[\w.-]+(?:\s+[\w.-]+){0,3}?)(?:\s+compare their)?"
+        r"(?:\s+(?:in |for )?(?:the )?(last (?:1 week|week|7 days|14 days|30 days|90 days)"
+        r"|this week|this month|this year|all time|today))?(?:\s+performance)?[?.!]?",
+        question.strip(), re.I,
+    )
+    if match:
+        left, right, period = match.groups()
+        period = {"last 1 week": "7d", "last week": "7d", "last 7 days": "7d",
+                  "last 14 days": "14d", "last 30 days": "30d", "last 90 days": "90d",
+                  "this week": "this_week", "this month": "this_month", "this year": "this_year",
+                  "today": "today", "all time": "all"}[(period or "all time").lower()]
+        return Plan(report="summary", period=period, metric="total", students=(left, right), limit=2, guidance="")
     presets = {
         "summarize the last 7 days": ("summary", "7d", ()),
         "who has the most merged prs this month": ("ranking", "this_month", ()),
@@ -47,12 +64,12 @@ _METRICS = {"total": "PRs created", "merged": "merged PRs", "open": "open PRs",
 
 
 def _resolve(db, names, current):
-    ids = set()
+    ids = []
     for name in names:
         if name == "$current":
             if not current:
                 return None
-            ids.add(current)
+            ids.append(current)
             continue
         target = name.strip().lstrip("@").lower()
         if not target or len(target) > 150:
@@ -63,7 +80,7 @@ def _resolve(db, names, current):
         ).order_by((func.lower(Student.github_username) == target).desc()).limit(2).all()
         if not matches or (len(matches) > 1 and matches[0].github_username.lower() != target):
             return None
-        ids.add(matches[0].id)
+        ids.append(matches[0].id)
     return ids
 
 
@@ -88,10 +105,10 @@ def _prs(n):
 def answer_report(*, db: Session, plan: Plan, student_id: int | None):
     limit = min(20, max(1, plan.limit))
     ids = _resolve(db, plan.students, student_id) if len(plan.students) <= 4 else None
-    if ids is None:
+    if ids is None or len(set(ids)) != len(ids):
         return {"answer": "I couldn’t identify everyone. Use up to four exact @usernames from Students.", "rows": []}
 
-    students = db.query(Student.id, Student.github_username, Student.last_synced_at).filter(Student.is_active.is_(True))
+    students = db.query(Student.id, Student.github_username, Student.display_name, Student.last_synced_at).filter(Student.is_active.is_(True))
     if ids:
         students = students.filter(Student.id.in_(ids))
     if plan.report == "sync":
@@ -123,6 +140,8 @@ def answer_report(*, db: Session, plan: Plan, student_id: int | None):
                 "rows": [_row(s, f"+{_prs(s.gain)}") for s in rows]}
     if start:
         base = base.filter(created >= start, created <= end)
+    if len(ids) >= 2 and plan.report == "summary":
+        return comparison(students, base, ids, window)
     if plan.report == "repositories":
         repos = (base.with_entities(PR.repository_full_name, func.count().label("n"))
                  .join(Student, Student.id == PR.student_id).filter(Student.is_active.is_(True))

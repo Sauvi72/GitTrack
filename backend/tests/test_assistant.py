@@ -93,7 +93,8 @@ def test_custom_comparison_only_sends_question_text(client, sample, monkeypatch,
     assert calls[0]["response_format"]["json_schema"]["strict"]
     for private in ("fake-key", "gt-bot-2", "Private Name", "Sensitive title", "test_teacher@"):
         assert private not in json.dumps(calls)
-    assert result.json()["source"] == "Groq"
+    assert result.json()["source"] == "custom"
+    assert result.json()["comparison"]["students"][0]["score"] == 4
     assert len(result.json()["rows"]) == 2
     assert "2 created" in result.json()["rows"][0]["value"]
     assert "Invented" not in result.text
@@ -120,3 +121,55 @@ def test_quota_protects_groq_but_leaves_reports_available(client, monkeypatch):
     assistant._calls.extend([assistant.monotonic()] * 10)
     assert client.post("/api/assistant", json={"question": "Who is first?"}).status_code == 429
     assert client.post("/api/assistant", json={"question": "Summarize the last 7 days"}).status_code == 200
+
+
+def test_comparison_matches_names_and_preserves_order_without_a_key(client, db_session, sample):
+    sample[0].display_name = "Sam Taylor"
+    sample[1].display_name = "Alex"
+    prs = db_session.query(PullRequest).filter_by(student_id=sample[0].id).order_by(PullRequest.id).all()
+    prs[0].repository_owner = "MeShErY"
+    prs[1].repository_owner = "meshery"
+    db_session.commit()
+    res = client.post("/api/assistant", json={
+        "question": "Alex vs sam taylor compare their last 1 week performance",
+    })
+    assert res.status_code == 200
+    report = res.json()["comparison"]
+    a, b = report["students"]
+    assert a["id"] == sample[1].id and b["id"] == sample[0].id
+    assert a["score"] is None and a["merge_rate"] is None
+    assert (b["total"], b["merged"], b["open"], b["closed"], b["merge_rate"]) == (2, 1, 1, 0, 50)
+    assert b["score"] == 4 and b["owners"] == 1
+    assert [p["number"] for p in b["examples"]] == [1]
+    assert report["owner_count"] == 1
+    owner = report["owners"][0]
+    assert owner["activity"][str(b["id"])]["total"] == 2
+    assert sorted(owner["programs"]["gsoc"]) == ["2025", "2026"]
+    assert len(owner["programs"]["lfx"]) == 15
+    assert "outreachy" not in owner["programs"]
+
+
+def test_comparison_excludes_personal_work_from_score_and_unverified_history(client, db_session, sample):
+    prs = db_session.query(PullRequest).filter_by(student_id=sample[0].id).order_by(PullRequest.id).all()
+    prs[0].repository_owner = sample[0].github_username.upper()
+    prs[1].repository_owner = "unmatched-owner"
+    db_session.commit()
+    result = client.post("/api/assistant", json={"question": "@gt-bot-0 vs @gt-bot-2"}).json()["comparison"]
+    first, second = result["students"]
+    assert first["total"] == 3 and first["merged"] == 1 and first["external_merged"] == 0
+    assert first["score"] == 0 and second["score"] is None and second["synced_at"] is None
+    assert [p["number"] for p in first["examples"]] == [3]
+    assert result["owner_count"] == 2
+    assert all(owner["programs"] == {} for owner in result["owners"])
+    for question in ("@gt-bot-0 vs @gt-bot-0", "@gt-bot-0 vs @gt-bot-3", "Private Name vs @gt-bot-2"):
+        assert "comparison" not in client.post("/api/assistant", json={"question": question}).json()
+
+
+def test_comparison_scoring_and_archive():
+    from app.services.comparison import _outcome_score, _programs
+    assert _outcome_score(0, 0) is None
+    assert _outcome_score(2, 0) == 5
+    assert _outcome_score(2, 1) == 3.7
+    assert _outcome_score(0, 5) == 0
+    assert len(_programs()["apache"]["outreachy"]) == 2
+    assert len(_programs()["sugarlabs"]["gsoc"]) == 5

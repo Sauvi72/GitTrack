@@ -3,6 +3,7 @@ import { ArrowUp, ArrowUpRight, ChartNoAxesCombined, ChevronDown, Clock3, Folder
   GitPullRequest, LoaderCircle, RotateCcw, Square, TrendingUp, Users, X } from 'lucide-react';
 import { api, ApiError } from '../services/api';
 import { Bot } from './Assistant';
+import { StudentComparison } from './StudentComparison';
 
 type ChatProps = {
   open: boolean;
@@ -37,6 +38,7 @@ export default function AssistantChat({ open, onClose, studentId, onSelect }: Ch
   const log = useRef<HTMLDivElement>(null);
   const active = useRef<AbortController | null>(null);
   const last = turns.at(-1);
+  const expanded = turns.some(turn => turn.response?.comparison);
   const busy = !!last && !last.error && !last.response;
 
   useEffect(() => () => active.current?.abort(), []);
@@ -44,7 +46,14 @@ export default function AssistantChat({ open, onClose, studentId, onSelect }: Ch
     if (open && window.innerWidth > 600) input.current?.focus({ preventScroll: true });
   }, [open]);
   useEffect(() => {
-    if (open && log.current) log.current.scrollTop = log.current.scrollHeight;
+    const area = log.current;
+    if (!open || !area) return;
+    const report = area.querySelector('[role="log"] > :last-child .gt-compare');
+    if (report && !more) {
+      area.scrollTop += report.getBoundingClientRect().top - area.getBoundingClientRect().top - 11;
+    } else {
+      area.scrollTop = area.scrollHeight;
+    }
   }, [turns, open, more]);
 
   function clear() {
@@ -93,8 +102,9 @@ export default function AssistantChat({ open, onClose, studentId, onSelect }: Ch
   if (!open) return null;
   return (
     <section role="dialog" aria-label="Ask GitTrack" onKeyDown={e => { if (e.key === 'Escape') onClose(); }}
-      className="fixed bottom-3 right-3 z-[45] flex w-[min(400px,calc(100vw-24px))] flex-col overflow-hidden rounded-3xl border border-[#d4e1d7] bg-[#fcfbf7] text-[#112e22] shadow-[0_16px_60px_-12px_rgba(6,43,32,.3)] sm:bottom-6 sm:right-6"
-      style={{ height: 'min(612px, calc(100dvh - 52px))' }}>
+      className="fixed bottom-3 right-3 z-[45] flex flex-col overflow-hidden rounded-2xl border border-[#d4e1d7] bg-white text-[#112e22] shadow-[0_16px_60px_-12px_rgba(6,43,32,.3)] sm:bottom-6 sm:right-6"
+      style={{ height: expanded ? 'min(860px, calc(100dvh - 48px))' : 'min(612px, calc(100dvh - 48px))',
+        width: expanded ? 'min(690px, calc(100vw - 24px))' : 'min(400px, calc(100vw - 24px))' }}>
       <header className="flex items-center gap-3 bg-[#092e20] px-4 py-3 text-white">
         <div className="[&_.gt-robot]:text-[43px]"><Bot /></div>
         <div className="flex-1">
@@ -109,18 +119,20 @@ export default function AssistantChat({ open, onClose, studentId, onSelect }: Ch
         <button className="rounded-full p-2 hover:bg-white/10" onClick={onClose} aria-label="Close chat"><X size={21} /></button>
       </header>
 
-      <div ref={log} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-5">
+      <div ref={log} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 py-4 sm:px-5">
         {!turns.length && (
           <div className="mb-5">
-            <h3 className="text-xl font-bold tracking-tight">What would you like to know?</h3>
-            <p className="mt-1 text-sm leading-relaxed text-[#52685c]">Explore synced pull requests, compare students or check on recent activity.</p>
+            <h3 className="text-lg font-bold tracking-tight">Compare students</h3>
+            <p className="mt-1 text-sm leading-relaxed text-[#52685c]">Enter two names and a period, for example <span className="font-medium text-[#173e2b]">Alex vs Sam last 7 days</span>.</p>
           </div>
         )}
         <div role="log" aria-label="Conversation" aria-live="polite" className="space-y-5 text-sm leading-relaxed">
           {turns.map(({ question, response, error }, i) => (
             <div key={i} className="space-y-3 [overflow-wrap:anywhere]">
               <div className="ml-auto w-fit max-w-[90%] rounded-2xl rounded-br-sm bg-[#10442f] px-4 py-2.5 text-white">{question}</div>
-              {response ? (
+              {response?.comparison ? (
+                <StudentComparison data={response.comparison} title={response.answer} onSelect={onSelect} />
+              ) : response ? (
                 <div>
                   <p className="whitespace-pre-line">{response.answer}</p>
                   {response.rows.length > 0 && (
@@ -137,7 +149,6 @@ export default function AssistantChat({ open, onClose, studentId, onSelect }: Ch
                       ))}
                     </div>
                   )}
-                  <p className="mt-2 text-[11px] font-medium text-[#597064]">{response.source === 'Groq' ? 'Groq · GPT-OSS 120B' : 'GitTrack · Quick question'}</p>
                 </div>
               ) : error ? (
                 <div role="alert" className="text-red-800">{error} <button onClick={() => setDraft(question)} className="font-semibold underline">Edit question</button></div>
@@ -179,7 +190,7 @@ export default function AssistantChat({ open, onClose, studentId, onSelect }: Ch
             </button>
           )}
         </form>
-        <p className="mt-2 px-1 text-[11px] leading-4 text-[#5b6c62]">Custom questions send this and the previous question to Groq. Keep private details out.</p>
+        <p className="mt-2 px-1 text-[11px] leading-4 text-[#5b6c62]">An external service may process your last two questions. Omit private details.</p>
       </div>
     </section>
   );

@@ -109,11 +109,27 @@ async function fetchJson<T>(endpoint: string, options: RequestInit, token: strin
   return response.json() as Promise<T>;
 }
 
+type Counts = { total: number; merged: number; open: number; closed: number };
+export type Comparison = {
+  students: (Counts & {
+    id: number; name: string; username: string; synced_at: string | null;
+    repositories: number; owners: number; external_merged: number; external_closed: number;
+    score: number | null; merge_rate: number | null;
+    examples: { repo: string; number: number; title: string; merged: boolean }[];
+  })[];
+  owners: {
+    name: string;
+    activity: Record<number, Counts | undefined>;
+    programs: Partial<Record<'gsoc' | 'lfx' | 'outreachy', Record<string, string>>>;
+  }[];
+  owner_count: number;
+};
+
 export const api = {
   ask: (question: string, studentId: number | null, previous: string | undefined, signal: AbortSignal) =>
     request<{
       answer: string;
-      source: 'GitTrack' | 'Groq';
+      comparison?: Comparison;
       rows: { label: string; value: string; student_id?: number }[];
     }>('/assistant', {
       method: 'POST', signal,
