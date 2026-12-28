@@ -86,7 +86,7 @@ def test_custom_comparison_only_sends_question_text(client, sample, monkeypatch,
         })
 
     monkeypatch.setattr(httpx.AsyncClient, "post", post)
-    result = client.post("/api/assistant", json={"question": "Compare @gt-bot-0 and @gt-bot-1",
+    result = client.post("/api/assistant", json={"question": "How did @gt-bot-0 and @gt-bot-1 compare in that period?",
                                                 "previous": "Summarize the last 7 days"})
     assert result.status_code == 200
     assert len(calls) == 1 and calls[0]["model"] == "openai/gpt-oss-120b"
@@ -173,3 +173,36 @@ def test_comparison_scoring_and_archive():
     assert _outcome_score(0, 5) == 0
     assert len(_programs()["apache"]["outreachy"]) == 2
     assert len(_programs()["sugarlabs"]["gsoc"]) == 5
+
+
+def test_short_first_name_comparison(client, db_session, sample):
+    sample[0].display_name = "Sam Taylor"
+    sample[1].display_name = "Alex"
+    sample[2].display_name = "Samuel Alex"
+    sample[3].display_name = "Sam Gomez"  # inactive
+    db_session.commit()
+    for question in ("sam vs alex compare", "Sam vs Alex", "COMPARE SAM AND ALEX?",
+                     "Sam   VS.   Alex   COMPARE!", "Compare Sam with Alex",
+                     "Sam Taylor versus Alex compare", "sam vs alex compare last 7 days"):
+        res = client.post("/api/assistant", json={"question": question}).json()
+        assert res["source"] == "GitTrack"
+        assert [p["id"] for p in res["comparison"]["students"]] == [sample[0].id, sample[1].id]
+        assert res["answer"].endswith("last 7 days" if "7 days" in question else "all time")
+    for q in ("Sa vs Alex", "@sam vs Alex", "Taylor vs Alex", "S_m vs Alex"):
+        res = client.post("/api/assistant", json={"question": q}).json()
+        assert "comparison" not in res and "No active student" in res["answer"]
+
+
+def test_ambiguous_choices_preserve_student_and_period(client, db_session, sample):
+    sample[0].display_name = "Sam Taylor"
+    sample[1].display_name = "Alex"
+    sample[2].display_name = "Sam Lee"
+    db_session.commit()
+    result = client.post("/api/assistant", json={"question": "alex vs sam last 7 days"}).json()
+    assert "comparison" not in result
+    assert [c["username"] for c in result["choices"]] == ["gt-bot-0", "gt-bot-2"]
+    assert result["choices"][1]["label"] == "Sam Lee"
+    chosen = client.post("/api/assistant", json={"question": result["choices"][1]["question"]}).json()
+    assert chosen["source"] == "GitTrack"
+    assert chosen["answer"].endswith("last 7 days")
+    assert [p["id"] for p in chosen["comparison"]["students"]] == [sample[1].id, sample[2].id]

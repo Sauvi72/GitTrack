@@ -31,7 +31,8 @@ over the preceding equal period. repositories: top repositories by PR count. syn
 metric applies to ranking only. Use total for PRs created and closed for closed without merge.
 All periods filter by PR creation time, even for merged PRs. Use all when unspecified, except inactive and
 improving default to 7d. Choose a limit of 5 unless requested, up to 20.
-students is an array of exact usernames or names copied from the question. Use [] for class-wide queries.
+students is an array of usernames or names copied from the question. First names are enough.
+Preserve @ only when the teacher typed it. Never append words like "compare" to a name. Use [] for class-wide queries.
 Use ["$current"] for the open profile if asked about this student. Never infer names or IDs.
 For general GitTrack help or GitHub PR concepts use help and provide a short plain text explanation in guidance.
 Teachers can open Students, select a profile, use Sync Now, and filter by creation time. No live GitHub queries.
@@ -92,6 +93,7 @@ async def interpret(request: Question) -> Plan:
 
 @router.post("/assistant")
 async def ask(request: Question, db: Session = Depends(get_db)):
+    """Compare students by first name or @username. Shared names return choices for two-person comparisons."""
     plan = shortcut(request.question)
     source = "GitTrack"
     if plan is None:
@@ -103,6 +105,6 @@ async def ask(request: Question, db: Session = Depends(get_db)):
         return {"answer": plan.guidance[:900], "rows": [], "source": source}
     if plan.report in ("help", "unsupported"):
         return {"answer": "Try asking about PR counts, trends, rankings, repositories or sync times. "
-                "For comparisons, include both GitHub usernames.", "rows": [], "source": source}
+                "For comparisons, try Alex vs Sam.", "rows": [], "source": source}
     result = await run_in_threadpool(answer_report, db=db, plan=plan, student_id=request.student_id)
     return {**result, "source": source}

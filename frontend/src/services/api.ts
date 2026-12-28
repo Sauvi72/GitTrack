@@ -130,6 +130,7 @@ export const api = {
     request<{
       answer: string;
       comparison?: Comparison;
+      choices?: { label: string; username: string; question: string }[];
       rows: { label: string; value: string; student_id?: number }[];
     }>('/assistant', {
       method: 'POST', signal,
