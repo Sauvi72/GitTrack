@@ -11,7 +11,8 @@ from app.services.github_client import GitHubAuthenticationError, GitHubClient
 def test_bad_credentials_fail_once_without_exposing_response(monkeypatch):
     calls = []
 
-    def reject(self, method, url, headers, params):
+    def reject(self, method, url, headers, params, timeout):
+        assert timeout == 30
         calls.append(headers["Authorization"])
         return httpx.Response(401, json={"message": "Bad credentials", "debug": "private-data"})
 

@@ -32,6 +32,7 @@ from app.models import Student, SyncJob  # noqa: E402
 from app.services.github_client import GitHubAuthenticationError, GitHubClient, GitHubRateLimitError  # noqa: E402
 from app.services.sync_service import SyncService
 from app.services.sync_queue import enqueue_students  # noqa: E402
+from app.services.repository_stats import refresh_repository_stats
 
 logging.basicConfig(
     level=logging.INFO,
@@ -64,14 +65,14 @@ class PacedGitHubClient(GitHubClient):
         self.min_search_interval = 60.0 / max(1, search_rpm_target)
         self._last_search_ts = 0.0
 
-    def _request(self, method: str, path: str, params=None):
+    def _request(self, method: str, path: str, params=None, **kwargs):
         is_search = path.startswith("/search")
         if is_search:
             elapsed = time.monotonic() - self._last_search_ts
             if elapsed < self.min_search_interval:
                 time.sleep(self.min_search_interval - elapsed)
             self._last_search_ts = time.monotonic()
-        return super()._request(method, path, params=params)
+        return super()._request(method, path, params=params, **kwargs)
 
 
 def reclaim_expired_leases(db: Session, now_utc: datetime.datetime) -> int:
@@ -287,7 +288,8 @@ def main() -> int:
     db = SessionLocal()
     try:
         client = PacedGitHubClient(token=github_token, search_rpm_target=25)
-        run_batch(
+        deadline = time.monotonic() + max_runtime_seconds
+        summary = run_batch(
             db=db,
             github_client=client,
             batch_size=batch_size,
@@ -295,6 +297,17 @@ def main() -> int:
             max_runtime_seconds=max_runtime_seconds,
             runner_id=runner_id,
         )
+        # Optional metadata uses leftover time only, after student sync has committed.
+        if client.token and not summary["rate_limited"] and time.monotonic() + 6 < deadline:
+            try:
+                client.max_retries = 1
+                count = refresh_repository_stats(db, client, min(deadline, time.monotonic() + 30))
+                logger.info("Updated %d repository records.", count)
+            except GitHubAuthenticationError:
+                raise
+            except Exception:
+                db.rollback()
+                logger.warning("Repository metadata refresh deferred. Student sync is complete.", exc_info=True)
         return 0
     except GitHubAuthenticationError:
         logger.error("GitHub rejected the sync token. Check GH_PAT in Actions or GITHUB_TOKEN locally.")

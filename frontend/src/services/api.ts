@@ -115,11 +115,16 @@ export type Comparison = {
     id: number; name: string; username: string; synced_at: string | null;
     repositories: number; owners: number; external_merged: number; external_closed: number;
     score: number | null; merge_rate: number | null;
+    points?: { acceptance: number; volume: number; reach: number } | null;
+    missing_stars?: number;
     examples: { repo: string; number: number; title: string; merged: boolean }[];
   })[];
   owners: {
     name: string;
-    activity: Record<number, Counts | undefined>;
+    program_years?: number;
+    activity: Record<number, (Counts & {
+      credits?: { repo: string; stars: number | null; credited: number; points: number }[];
+    }) | undefined>;
     programs: Partial<Record<'gsoc' | 'lfx' | 'outreachy', Record<string, string>>>;
   }[];
   owner_count: number;

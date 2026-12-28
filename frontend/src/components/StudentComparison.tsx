@@ -35,9 +35,15 @@ const metrics: [string, (person: Person) => ReactNode][] = [
     const decided = s.external_merged + s.external_closed;
     return decided ? `${s.external_merged} of ${decided} decided` : 'No decisions';
   }],
+  ['Project reach', s => s.points ? (
+    <>
+      {s.points.reach.toFixed(2)} / 2
+      {!!s.missing_stars && <small className="block text-[11px]">Stars missing for {s.missing_stars} {s.missing_stars === 1 ? 'repo' : 'repos'}</small>}
+    </>
+  ) : '—'],
   ['Contribution score', s => s.score === null ? 'Unrated' : (
     <>
-      <strong>{s.score.toFixed(1)} / 5</strong>
+      <strong>{s.score.toFixed(2)} / 5</strong>
       {s.external_merged + s.external_closed < 3 && <small className="block text-[11px]">Small sample</small>}
     </>
   )],
@@ -85,6 +91,7 @@ export function StudentComparison({ data, title, onSelect }: {
   data: Comparison; title: string; onSelect: (id: number) => void;
 }) {
   const { students, owners, owner_count } = data;
+  const weighted = students.some(s => s.points !== undefined);
   const width = `max(100%, ${104 + 99 * students.length}px)`;
   const headers = students.map(s => (
     <th key={s.id} scope="col">
@@ -110,7 +117,7 @@ export function StudentComparison({ data, title, onSelect }: {
         <table style={{ width }} aria-label="Contribution comparison">
           <thead><tr><th scope="col">Metric</th>{headers}</tr></thead>
           <tbody>
-            {metrics.map(([label, value]) => (
+            {metrics.filter(([label]) => weighted || label !== 'Project reach').map(([label, value]) => (
               <tr key={label} className={label === 'Contribution score' ? 'gt-score' : undefined}>
                 <th scope="row">{label}</th>
                 {students.map(s => <td key={s.id}>{!s.synced_at && !s.total && label !== 'Last sync' ? '—' : value(s)}</td>)}
@@ -120,12 +127,22 @@ export function StudentComparison({ data, title, onSelect }: {
         </table>
       </div>
       <p>PRs grouped by creation date. Status reflects the last sync.</p>
-      <details>
+      {weighted && <details>
         <summary>How the score works</summary>
-        <p>Up to 4 points for the share of decided external PRs that merged, plus 1 point for two or more merges.
+        {students.map(s => s.points && (
+          <p key={s.id}><strong>@{s.username}</strong> · {s.points.acceptance.toFixed(2)} acceptance
+            {' + '}{s.points.volume.toFixed(2)} volume + {s.points.reach.toFixed(2)} reach</p>
+        ))}
+        <p><strong>Acceptance · 2 points.</strong> The share of decided external PRs that merged.
           Open PRs and personal repositories are excluded. No decisions means no rating.</p>
-        <p>Fewer than three decisions is a small sample. To assess code quality, review the linked changes.</p>
-      </details>
+        <p><strong>Volume · 1 point.</strong> Each of the first 10 external merges earns 0.10.</p>
+        <p><strong>Project reach · 2 points.</strong> The 20 highest-weighted merges earn up to 0.10 each.
+          Each distinct program year earns 0.02 per merge. Repository stars earn 0.02 at 100,
+          0.04 at 500, 0.06 at 1,000, 0.08 at 5,000 and 0.10 at 10,000.
+          Only the higher amount counts for each merge.</p>
+        <p>Missing records earn no extra points. Scores can change when star counts refresh.
+          Fewer than three decisions is a small sample. Review the linked changes to judge code quality.</p>
+      </details>}
       {students.some(s => s.examples?.length) && (
         <details>
           <summary>Review pull requests behind the scores</summary>
@@ -150,13 +167,17 @@ export function StudentComparison({ data, title, onSelect }: {
       {visible.length ? (
         <>
           <p>Each cell shows merged PRs out of all PRs submitted. Shared owners appear first.</p>
+          {weighted && <p>Expand the green points to see which merges earned project reach credit.</p>}
           <div className="gt-grid" tabIndex={0} role="region" aria-label="Owner contributions">
             <table style={{ width }} aria-label="PRs by external owner">
               <thead><tr><th scope="col">Owner</th>{headers}</tr></thead>
               <tbody>
                 {visible.map(owner => (
                   <tr key={owner.name}>
-                    <th scope="row"><a href={`https://github.com/${encodeURIComponent(owner.name)}`} target="_blank" rel="noopener noreferrer">{owner.name}</a></th>
+                    <th scope="row">
+                      <a href={`https://github.com/${encodeURIComponent(owner.name)}`} target="_blank" rel="noopener noreferrer">{owner.name}</a>
+                      {!!owner.program_years && <small className="block text-[11px]">{owner.program_years} program {owner.program_years === 1 ? 'year' : 'years'}</small>}
+                    </th>
                     {students.map(s => {
                       const counts = owner.activity[s.id];
                       return (
@@ -164,6 +185,19 @@ export function StudentComparison({ data, title, onSelect }: {
                           {counts ? (
                             <>
                               {counts.merged} of {counts.total}
+                              {!!counts.credits?.length && (
+                                <details className="gt-credit">
+                                  <summary>+{counts.credits.reduce((sum, item) => sum + item.points, 0).toFixed(2)} reach</summary>
+                                  {counts.credits.map(c => (
+                                    <div key={c.repo}>
+                                      <a href={`https://github.com/${c.repo.split('/').map(encodeURIComponent).join('/')}`}
+                                        target="_blank" rel="noopener noreferrer">{c.repo}</a>
+                                      <div>{c.stars === null ? 'Stars unavailable' : c.stars.toLocaleString('en-US') + ' stars'}</div>
+                                      {c.credited} × {(c.points / c.credited).toFixed(2)}
+                                    </div>
+                                  ))}
+                                </details>
+                              )}
                               {(counts.open > 0 || counts.closed > 0) && (
                                 <small className="block text-[11px] text-[#52685c]">
                                   {[counts.open && `${counts.open} open`, counts.closed && `${counts.closed} unmerged`].filter(Boolean).join(' · ')}
@@ -188,7 +222,7 @@ export function StudentComparison({ data, title, onSelect }: {
               <tbody>{visible.map(owner => <ArchiveRow key={owner.name} owner={owner} />)}</tbody>
             </table>
           </div>
-          <p>A dash means no verified match in the indexed records. Program counts describe the owner and have no effect on scores.</p>
+          <p>A dash means no verified match in the indexed records. Each calendar year counts once across all programs.</p>
           {visible.length < owner_count && (
             <p>Showing {visible.length} of {owner_count} owners.{' '}
               {limit < owners.length && <button onClick={() => setLimit(owners.length)}>Show {owners.length}</button>}

@@ -93,7 +93,10 @@ async def interpret(request: Question) -> Plan:
 
 @router.post("/assistant")
 async def ask(request: Question, db: Session = Depends(get_db)):
-    """Compare students by first name or @username. Shared names return choices for two-person comparisons."""
+    """Compare students by first name or @username. Shared names return choices for two-person comparisons.
+
+    Contribution scores include project reach from program history and cached GitHub stars.
+    """
     plan = shortcut(request.question)
     source = "GitTrack"
     if plan is None:
