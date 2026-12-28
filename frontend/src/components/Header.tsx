@@ -2,9 +2,7 @@ import React, { useState } from 'react';
 import {
   LayoutDashboard,
   Users,
-  Code,
   LogOut,
-  Pencil,
   Check,
   X,
   Loader2,
@@ -75,58 +73,33 @@ export const Header: React.FC<HeaderProps> = ({
   const initialLetter = teacher?.full_name ? teacher.full_name.charAt(0).toUpperCase() : 'S';
 
   return (
-    <header className="bg-[#09261a] text-white sticky top-0 z-40 border-b border-[#143d2b] shadow-md">
-      <div className="max-w-7xl mx-auto px-2 sm:px-6 h-16 flex items-center justify-between gap-1 sm:gap-4">
-        {/* Left: Brand Identity */}
-        <div className="flex items-center sm:gap-3 shrink-0">
-          <div className="w-9 h-9 rounded-xl overflow-hidden border border-white/20 shadow-xs flex items-center justify-center shrink-0 bg-[#353b4e]">
-            <img src="/logo.png" alt="GitTrack Logo" className="w-full h-full object-cover" />
-          </div>
-          <div className="flex items-baseline gap-2">
-            <span className="hidden sm:inline text-base font-bold text-white tracking-tight">GitTrack</span>
-          </div>
-        </div>
-
-        {/* Center: Top Navigation Pills */}
-        <nav className={`${isEditing ? 'hidden sm:flex' : 'flex'} items-center gap-1.5 bg-[#061e14]/60 p-1 rounded-2xl border border-white/10 max-[400px]:[&_svg]:hidden`}>
-          <button
-            disabled={!teacher}
-            onClick={() => onSelectTab('overview')}
-            className={`px-2 sm:px-4 py-2 rounded-xl text-sm font-bold flex items-center gap-2 transition-all ${
-              currentTab === 'overview'
-                ? 'bg-[#fceddb] text-[#09261a] shadow-xs'
-                : 'text-white/80 hover:text-white hover:bg-white/5'
-            }`}
-          >
-            <LayoutDashboard className="w-4 h-4" />
-            <span>Overview</span>
-          </button>
-
-          <button
-            disabled={!teacher}
-            onClick={() => onSelectTab('students')}
-            className={`px-2 sm:px-4 py-2 rounded-xl text-sm font-bold flex items-center gap-2 transition-all ${
-              currentTab === 'students'
-                ? 'bg-[#fceddb] text-[#09261a] shadow-xs'
-                : 'text-white/80 hover:text-white hover:bg-white/5'
-            }`}
-          >
-            <Users className="w-4 h-4" />
-            <span>Students</span>
-          </button>
+    <header className="topbar sticky top-0 z-40">
+      <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-1 sm:gap-4">
+        <button className="brand" aria-label="GitTrack home" disabled={!teacher} onClick={() => onSelectTab('overview')}>
+          <img src="/gittrack.svg" alt="" width="36" height="36" />
+          <span className="hidden sm:inline">GitTrack</span>
+        </button>
+        <nav aria-label="Workspace" className={isEditing ? 'hidden sm:flex' : 'flex'}>
+          {(['overview', 'students'] as const).map(tab => (
+            <button key={tab} disabled={!teacher} onClick={() => onSelectTab(tab)}
+              aria-current={currentTab === tab ? 'page' : undefined}>
+              {tab === 'overview' ? <LayoutDashboard size={16}/> : <Users size={16}/>}
+              <span>{tab === 'overview' ? 'Overview' : 'Students'}</span>
+            </button>
+          ))}
         </nav>
 
         {!teacher ? (
           <div aria-hidden className="flex items-center gap-2 motion-safe:animate-pulse">
-            <div className="h-8 w-8 rounded-full bg-white/15" />
-            <div className="hidden h-3 w-24 rounded bg-white/15 sm:block" />
+            <div className="h-8 w-8 rounded-full bg-emerald-100" />
+            <div className="hidden h-3 w-24 rounded bg-emerald-100 sm:block" />
           </div>
         ) : (
         <div className="flex items-center sm:gap-3 shrink-0">
           {/* User Profile */}
           <div className="flex items-center gap-2">
             <button onClick={startEdit} disabled={isEditing} aria-label="Edit teacher name"
-              className="w-8 h-8 rounded-full bg-[#fceddb] text-[#09261a] font-extrabold text-sm flex items-center justify-center shadow-xs">
+              className="w-8 h-8 rounded-full bg-[#e2f2e8] text-[#085343] font-extrabold text-sm flex items-center justify-center shadow-xs">
               {initialLetter}
             </button>
 
@@ -140,7 +113,7 @@ export const Header: React.FC<HeaderProps> = ({
                   autoFocus
                   placeholder="Enter name..."
                   disabled={isSaving}
-                  className="px-2.5 py-1 text-sm border border-white/30 rounded-lg focus:outline-none focus:ring-1 focus:ring-emerald-400 font-bold text-slate-900 bg-white shadow-xs w-32 sm:w-40"
+                  className="px-2.5 py-1 text-sm border border-emerald-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-emerald-400 font-bold text-slate-900 bg-white shadow-xs w-32 sm:w-40"
                 />
                 <button
                   onClick={() => handleSave()}
@@ -157,7 +130,7 @@ export const Header: React.FC<HeaderProps> = ({
                 <button
                   onClick={cancelEdit}
                   disabled={isSaving}
-                  className="p-1.5 rounded-md bg-white/20 text-white hover:bg-white/30 transition-colors"
+                  className="p-1.5 rounded-md bg-slate-100 text-slate-700 hover:bg-slate-200 transition-colors"
                   title="Cancel (Esc)"
                 >
                   <X className="w-3.5 h-3.5" />
@@ -166,13 +139,13 @@ export const Header: React.FC<HeaderProps> = ({
             ) : (
               <div
                 onClick={startEdit}
-                className="group hidden md:flex items-center gap-1 cursor-pointer py-1 px-2 rounded-lg hover:bg-white/10 transition-colors"
+                className="group hidden md:flex items-center gap-1 cursor-pointer py-1 px-2 rounded-lg hover:bg-[#edf6f0] transition-colors"
                 title="Click to customize professor name"
               >
-                <span className="text-sm font-bold text-white tracking-tight group-hover:text-[#fceddb] transition-colors">
+                <span className="text-sm font-bold text-[#1d392e] tracking-tight truncate max-w-[13vw] transition-colors">
                   {teacher.full_name || teacher.email}
                 </span>
-                <ChevronDown className="w-4 h-4 text-white/60 group-hover:text-white transition-colors" />
+                <ChevronDown className="w-4 h-4 text-[#72837a] group-hover:text-[#09392e] transition-colors" />
               </div>
             )}
           </div>
@@ -180,7 +153,7 @@ export const Header: React.FC<HeaderProps> = ({
           {/* Logout */}
           <button
             onClick={onLogout}
-            className="p-1.5 text-white/60 hover:text-white hover:bg-white/10 rounded-lg transition-colors ml-1"
+            className="p-1.5 text-[#587067] hover:text-[#073c32] hover:bg-[#edf6f0] rounded-lg transition-colors ml-1"
             title="Log out"
           >
             <LogOut className="w-4 h-4" />

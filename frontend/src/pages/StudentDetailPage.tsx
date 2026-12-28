@@ -26,10 +26,11 @@ import { MetricCard } from '../components/MetricCard';
 interface StudentDetailPageProps {
   sync: SyncJobs;
   studentId: number;
+  fromOverview?: boolean;
   onBack: () => void;
 }
 
-export const StudentDetailPage: React.FC<StudentDetailPageProps> = ({ studentId, onBack, sync }) => {
+export const StudentDetailPage: React.FC<StudentDetailPageProps> = ({ studentId, onBack, sync, fromOverview }) => {
   const [stats, setStats] = useState<StudentStatistics | null>(null);
   const [prs, setPrs] = useState<PullRequest[]>([]);
   const [statusFilter, setStatusFilter] = useState<string>('');
@@ -128,17 +129,17 @@ export const StudentDetailPage: React.FC<StudentDetailPageProps> = ({ studentId,
   const syncInfo = stats?.sync_info;
 
   return (
-    <div className="space-y-6">
+    <div className="student-detail space-y-4">
       {/* Navigation & Action Bar */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <button
-          onClick={onBack}
-          className="inline-flex items-center gap-2.5 px-4 py-2 bg-white hover:bg-[#fceddb]/60 text-[#09261a] border border-[#0d3824]/25 hover:border-[#0d3824]/50 rounded-xl text-sm font-bold shadow-sm hover:shadow transition-all group"
+          onClick={onBack} aria-label={fromOverview ? 'Back to Overview' : 'Back to Students Directory'}
+          className="inline-flex items-center gap-2.5 px-4 py-2 bg-white hover:bg-[#def3e9]/60 text-[#09261a] border border-[#0d3824]/25 hover:border-[#0d3824]/50 rounded-xl text-sm font-bold shadow-sm hover:shadow transition-all group"
         >
           <div className="p-1 rounded-lg bg-[#eaf4ed] group-hover:bg-[#0d3824] text-[#0d3824] group-hover:text-white transition-colors">
             <ArrowLeft className="w-4 h-4 transition-transform group-hover:-translate-x-0.5" />
           </div>
-          <span>Back to Students Directory</span>
+          <span><span className="hidden sm:inline">Back to </span>{fromOverview ? 'Overview' : 'Students'}</span>
         </button>
 
         <div className="flex items-center gap-2">
@@ -147,7 +148,7 @@ export const StudentDetailPage: React.FC<StudentDetailPageProps> = ({ studentId,
             onClick={handleSync}
             disabled={isSyncing}
             title="Fetches new PRs & updates status of currently open PRs"
-            className="inline-flex items-center gap-2 px-4 py-2 bg-[#0d3824] hover:bg-[#072416] text-white text-sm font-bold rounded-xl shadow-xs transition-all disabled:opacity-50"
+            className="inline-flex items-center gap-2 px-4 py-2 primary-action text-sm rounded-xl transition-all disabled:opacity-50"
           >
             <RefreshCw className={`w-4 h-4 ${isSyncing ? 'animate-spin' : ''}`} />
             {isSyncing ? 'Syncing...' : 'Sync Now'}
@@ -183,14 +184,14 @@ export const StudentDetailPage: React.FC<StudentDetailPageProps> = ({ studentId,
       )}
 
       {/* Student Profile & Sync Telemetry Header */}
-      <div className="bg-white rounded-2xl border border-[#ede6db] p-6 shadow-xs flex flex-col lg:flex-row items-start lg:items-center justify-between gap-6">
+      <div className="bg-white rounded-2xl border border-[#dde6e1] p-4 sm:p-5 shadow-xs flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-center gap-4">
-          <div className="w-14 h-14 rounded-2xl bg-[#0d3824] text-[#fceddb] flex items-center justify-center text-xl font-extrabold shadow-sm">
+          <div className="shrink-0 w-12 h-12 rounded-2xl bg-[#0d3824] text-[#def3e9] flex items-center justify-center text-xl font-extrabold shadow-sm">
             {stats?.github_username ? stats.github_username.charAt(0).toUpperCase() : 'U'}
           </div>
           <div>
             <div className="flex items-center gap-2.5">
-              <h2 className="text-xl sm:text-2xl font-extrabold text-[#11241a]">
+              <h2 className="text-xl sm:text-2xl tracking-tight font-bold text-[#11241a]">
                 {stats?.display_name || stats?.github_username}
               </h2>
             </div>
@@ -207,7 +208,7 @@ export const StudentDetailPage: React.FC<StudentDetailPageProps> = ({ studentId,
         </div>
 
         {/* Last Synced Info */}
-        <div className="flex items-center gap-2 bg-[#faf6ee] px-4 py-2.5 rounded-2xl border border-[#ede6db] text-xs text-[#516358] font-medium shrink-0">
+        <div className="flex flex-wrap items-center gap-2 text-xs text-[#516358] font-medium">
           <Clock className="w-4 h-4 text-[#516358]" />
           <span>Last Synced:</span>
           <span className="font-bold text-[#11241a]">
@@ -219,14 +220,14 @@ export const StudentDetailPage: React.FC<StudentDetailPageProps> = ({ studentId,
       </div>
 
       {/* Date Filter Dropdown Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 bg-white px-4 py-3 rounded-2xl border border-[#ede6db] shadow-xs">
+      <div className="flex flex-wrap items-center justify-between gap-3 bg-white px-4 py-3 rounded-2xl border border-[#dde6e1] shadow-xs">
         <div className="flex items-center gap-2.5">
           <Calendar className="w-4 h-4 text-[#1e613b] shrink-0" />
           <span className="text-xs font-bold text-[#11241a]">Time Period:</span>
           <select
             value={timeframe}
             onChange={(e) => handleSelectTimeframe(e.target.value)}
-            className="bg-[#faf6ee] border border-[#ede6db] text-[#11241a] font-semibold text-xs rounded-xl px-3 py-1.5 focus:outline-none focus:ring-1 focus:ring-[#0d3824] cursor-pointer"
+            className="bg-[#f4f9f5] border border-[#dde6e1] text-[#11241a] font-semibold text-xs rounded-xl px-3 py-1.5 focus:outline-none focus:ring-1 focus:ring-[#0d3824] cursor-pointer"
           >
             <option value="">All Time</option>
             <option value="today">Today</option>
@@ -238,27 +239,27 @@ export const StudentDetailPage: React.FC<StudentDetailPageProps> = ({ studentId,
         </div>
 
         {timeframe === 'custom' && (
-          <div className="flex items-center gap-2 text-xs animate-in fade-in duration-150">
+          <div className="flex flex-wrap items-center gap-2 text-xs animate-in fade-in duration-150">
             <span className="text-[#718076] text-xs font-medium">From:</span>
             <input
               type="date"
               value={dateFrom}
               onChange={(e) => { setPage(1); setDateFrom(e.target.value); }}
-              className="px-2.5 py-1 text-xs bg-[#faf6ee] border border-[#ede6db] rounded-xl focus:outline-none focus:ring-1 focus:ring-[#0d3824] text-[#11241a]"
+              className="px-2.5 py-1 text-xs bg-[#f4f9f5] border border-[#dde6e1] rounded-xl focus:outline-none focus:ring-1 focus:ring-[#0d3824] text-[#11241a]"
             />
             <span className="text-[#718076] text-xs font-medium">To:</span>
             <input
               type="date"
               value={dateTo}
               onChange={(e) => { setPage(1); setDateTo(e.target.value); }}
-              className="px-2.5 py-1 text-xs bg-[#faf6ee] border border-[#ede6db] rounded-xl focus:outline-none focus:ring-1 focus:ring-[#0d3824] text-[#11241a]"
+              className="px-2.5 py-1 text-xs bg-[#f4f9f5] border border-[#dde6e1] rounded-xl focus:outline-none focus:ring-1 focus:ring-[#0d3824] text-[#11241a]"
             />
           </div>
         )}
       </div>
 
       {/* KPI Cards Grid (10 Core Requirements) */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+      <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-3">
         <MetricCard
           title={filterBy === 'created' ? 'PRs Created' : 'PRs Selected'}
           value={stats?.total_prs ?? 0}
@@ -282,14 +283,14 @@ export const StudentDetailPage: React.FC<StudentDetailPageProps> = ({ studentId,
         <MetricCard
           title="Closed Unmerged"
           value={stats?.closed_unmerged_prs ?? 0}
-          subtitle="Abandoned / rejected"
+          subtitle="Closed without a merge"
           icon={<AlertCircle className="w-4 h-4 text-rose-500" />}
           color="rose"
         />
         <MetricCard
           title="Repos Active"
           value={stats?.unique_repositories ?? 0}
-          subtitle="Distinct targets"
+          subtitle="Distinct repositories"
           icon={<FolderGit2 className="w-4 h-4 text-purple-600" />}
           color="purple"
         />
@@ -303,31 +304,31 @@ export const StudentDetailPage: React.FC<StudentDetailPageProps> = ({ studentId,
       </div>
 
       {/* Scope Breakdown (Repositories & Organizations for Selected Window) */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {/* Repositories */}
-        <div className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-sm flex flex-col">
+        <div className="report-panel profile-breakdown flex flex-col">
           <div className="flex items-center justify-between mb-3 pb-2 border-b border-slate-100">
             <h3 className="font-bold text-slate-900 text-sm flex items-center gap-2">
               <FolderGit2 className="w-4 h-4 text-emerald-600" />
-              Repositories Contributed To
+              Repositories
             </h3>
             <span className="text-xs text-slate-500 font-medium">
-              Respects {getActiveFilterLabel()}
+              {getActiveFilterLabel()}
             </span>
           </div>
 
-          <div className="space-y-2 min-h-[260px] max-h-[440px] overflow-y-auto pr-1 flex-1">
+          <div className="space-y-2 max-h-[440px] overflow-y-auto pr-1 flex-1">
             {stats?.repositories && stats.repositories.length > 0 ? (
               stats.repositories.map((r) => (
                 <div
                   key={r.repository}
-                  className="flex justify-between items-center text-sm p-3 rounded-xl bg-slate-50/80 border border-slate-100 hover:bg-slate-100/60 transition-colors"
+                  className="flex flex-wrap justify-between gap-2 items-center text-sm p-3 rounded-xl bg-[#f5f9f7] border border-[#ecf2ee]"
                 >
-                  <span className="font-mono text-slate-800 font-semibold truncate max-w-[240px]" title={r.repository}>
+                  <span className="text-[#184637] font-semibold [overflow-wrap:anywhere]" title={r.repository}>
                     {r.repository}
                   </span>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <span className="font-bold text-slate-900">{r.total} PRs</span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-bold text-slate-900">{r.total} {r.total === 1 ? 'PR' : 'PRs'}</span>
                     <span className="text-xs text-emerald-700 font-bold bg-emerald-50 px-2 py-0.5 rounded-md border border-emerald-100">
                       {r.merged} merged
                     </span>
@@ -348,27 +349,27 @@ export const StudentDetailPage: React.FC<StudentDetailPageProps> = ({ studentId,
         </div>
 
         {/* Organizations */}
-        <div className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-sm flex flex-col">
+        <div className="report-panel profile-breakdown flex flex-col">
           <div className="flex items-center justify-between mb-3 pb-2 border-b border-slate-100">
             <h3 className="font-bold text-slate-900 text-sm flex items-center gap-2">
               <Building className="w-4 h-4 text-blue-600" />
-              Organizations Contributed To
+              Organizations
             </h3>
             <span className="text-xs text-slate-500 font-medium">
-              Respects {getActiveFilterLabel()}
+              {getActiveFilterLabel()}
             </span>
           </div>
 
-          <div className="space-y-2 min-h-[260px] max-h-[440px] overflow-y-auto pr-1 flex-1">
+          <div className="space-y-2 max-h-[440px] overflow-y-auto pr-1 flex-1">
             {stats?.organizations && stats.organizations.length > 0 ? (
               stats.organizations.map((o) => (
                 <div
                   key={o.organization}
-                  className="flex justify-between items-center text-sm p-3 rounded-xl bg-slate-50/80 border border-slate-100 hover:bg-slate-100/60 transition-colors"
+                  className="flex flex-wrap justify-between gap-2 items-center text-sm p-3 rounded-xl bg-[#f5f9f7] border border-[#ecf2ee]"
                 >
                   <span className="font-bold text-slate-900">{o.organization}</span>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <span className="text-slate-900 font-bold">{o.total} PRs</span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-slate-900 font-bold">{o.total} {o.total === 1 ? 'PR' : 'PRs'}</span>
                     <span className="text-xs text-emerald-700 font-bold bg-emerald-50 px-2 py-0.5 rounded-md border border-emerald-100">
                       {o.merged} merged
                     </span>
@@ -391,29 +392,29 @@ export const StudentDetailPage: React.FC<StudentDetailPageProps> = ({ studentId,
 
       {/* Pull Requests History Table */}
       <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm overflow-hidden">
-        <div className="p-4 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="p-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
           <div>
             <h3 className="font-semibold text-slate-900 text-sm flex items-center gap-2">
               <span>Pull Request History</span>
               <span className="text-xs font-normal text-slate-400">({total} total)</span>
             </h3>
             <p className="text-xs text-slate-400">
-              Calculated strictly from local database records
+              From the last GitHub sync
             </p>
           </div>
 
           {/* Status Sub-filter */}
-          <div className="flex items-center gap-1 text-xs bg-slate-100 p-0.5 rounded-xl">
+          <div className="flex flex-wrap items-center gap-1 text-xs bg-slate-100 p-0.5 rounded-xl">
             {['', 'MERGED', 'OPEN', 'CLOSED_UNMERGED'].map((st) => (
               <button
-                key={st}
+                key={st} aria-pressed={statusFilter === st}
                 onClick={() => { setPage(1); setStatusFilter(st); }}
-                className={`px-3 py-1 rounded-lg transition-all ${statusFilter === st
+                className={`px-2 py-1.5 rounded-lg transition-all ${statusFilter === st
                     ? 'bg-white text-slate-900 font-semibold shadow-xs'
                     : 'text-slate-500 hover:text-slate-900'
                   }`}
               >
-                {st === '' ? 'All' : st === 'CLOSED_UNMERGED' ? 'Closed Unmerged' : st}
+                {st === '' ? 'All' : st === 'CLOSED_UNMERGED' ? 'Closed unmerged' : st === 'OPEN' ? 'Open' : 'Merged'}
               </button>
             ))}
           </div>
