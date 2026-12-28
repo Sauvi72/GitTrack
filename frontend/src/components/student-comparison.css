@@ -1,0 +1,39 @@
+.gt-compare {
+  --line: #dfe5de;
+  --link: #086045;
+  color: #1c3027;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+}
+.gt-compare h3 { font-size: 18px; font-weight: 700; letter-spacing: -.03em; }
+.gt-compare h4 { font-size: 15px; font-weight: 700; margin-top: 22px; letter-spacing: -.015em; scroll-margin-top: 12px; }
+.gt-compare h4 span { color: #586b60; font-size: 13px; font-weight: 500; margin-left: 5px; }
+.gt-compare p { margin: 6px 0 9px; font-size: 12px; color: #506358; line-height: 1.5; }
+.gt-grid { overflow-x: auto; border-block: 1px solid #cbd7ce; scrollbar-width: thin; background: white; }
+.gt-grid table { width: 100%; table-layout: fixed; font-size: 13px; }
+.gt-grid th, .gt-grid td { padding: 7px 12px; text-align: right; font-weight: 500; }
+.gt-grid tr + tr, .gt-grid tbody { border-top: 1px solid var(--line); }
+.gt-grid th:first-child { position: sticky; left: 0; width: 34%; text-align: left; background: white; color: #42554a; }
+.gt-grid thead th, .gt-grid thead th:first-child { background: #edf2ed; color: #294a37; font-weight: 600; }
+.gt-grid .gt-score > *, .gt-grid .gt-score th:first-child { background: #e8f5eb; color: #12452e; font-weight: 600; }
+.gt-grid .gt-score strong { font-size: 14px; }
+.gt-compare button, .gt-compare a { color: var(--link); font-weight: 600; }
+.gt-compare svg { flex-shrink: 0; }
+.gt-compare button, .gt-archive a { display: inline-flex; align-items: center; gap: 3px; max-width: 100%; text-align: inherit; }
+.gt-compare :is(a,button,summary):hover { text-decoration: underline; }
+.gt-compare summary { cursor: pointer; margin: 9px 0; font-size: 12px; color: var(--link); font-weight: 600; }
+.gt-grid .gt-archive td { text-align: left; background: #f4f7f3; }
+.gt-archive div { display: flex; gap: 6px 13px; align-items: baseline; flex-wrap: wrap; font-size: 12px; padding-block: 4px; }
+.gt-archive a { font-weight: 500; text-decoration: underline; text-underline-offset: 3px; }
+.gt-archive strong { font-weight: 600; }
+.gt-programs th:first-child { width: 40%; }
+.gt-programs th:last-child { width: 24%; }
+@media (max-width: 550px) {
+  .gt-grid table { font-size: 12px; }
+  .gt-grid th, .gt-grid td { padding: 7px 5px; }
+  .gt-grid th:first-child { width: 104px; }
+  .gt-programs th:first-child { width: 38%; }
+  .gt-programs thead th { font-size: 11px; }
+  .gt-programs th:last-child { width: 26%; }
+  .gt-compare h3 { font-size: 16px; }
+}

@@ -23,6 +23,9 @@ _calls = deque()
 _PROMPT = """Interpret the teacher's latest question for GitTrack, a dashboard of synced GitHub pull requests.
 Use the previous question only for follow-ups. Return one supported report. Never invent facts or provide code.
 summary: totals and status breakdown for a class or up to four individual students, including comparisons.
+Use summary for student comparisons including organization history (GSoC, LFX, Outreachy) and contribution
+scores. Preserve the requested student order. A week is 7d. The server calculates scores and program counts.
+Never name a provider or model, invent participation counts, or judge code quality.
 ranking: highest values by student. inactive: students with no PRs created. improving: increase in PR count
 over the preceding equal period. repositories: top repositories by PR count. sync: last sync times, oldest first.
 metric applies to ranking only. Use total for PRs created and closed for closed without merge.
@@ -47,12 +50,12 @@ class Question(BaseModel):
 async def interpret(request: Question) -> Plan:
     key = settings.GROQ_API_KEY.get_secret_value().strip()
     if not key:
-        raise HTTPException(503, "Set GROQ_API_KEY on the backend to enable custom questions. Quick questions still work.")
+        raise HTTPException(503, "Custom questions aren’t configured. You can still compare two students with @name vs @name.")
     now = monotonic()
     while _calls and now - _calls[0] >= 86400:
         _calls.popleft()
     if _slots.locked() or len(_calls) >= 100 or (len(_calls) >= 10 and now - _calls[-10] < 60):
-        raise HTTPException(429, "AI capacity reached. Try a quick question or come back later.")
+        raise HTTPException(429, "Question limit reached. Try a quick question or come back later.")
 
     payload = {
         "model": _MODEL, "max_completion_tokens": 800, "reasoning_effort": "low", "include_reasoning": False,
@@ -75,14 +78,14 @@ async def interpret(request: Question) -> Plan:
                     _GROQ_URL, headers={"Authorization": f"Bearer {key}"}, json=payload,
                 ), timeout=18)
             if response.status_code in (401, 403):
-                raise HTTPException(502, "Groq denied access. Check the backend API key and model permissions.")
+                raise HTTPException(502, "Custom questions are unavailable. Ask the administrator to check the service key.")
             if response.status_code == 429:
-                raise HTTPException(429, "Groq hit a usage limit. Quick questions still work.")
+                raise HTTPException(429, "Question limit reached. Quick questions still work.")
             response.raise_for_status()
             content = response.json()["choices"][0]["message"]["content"]
             return Plan.model_validate_json(content)
         except (asyncio.TimeoutError, httpx.TimeoutException):
-            raise HTTPException(504, "Groq took too long. Try again or use a quick question.") from None
+            raise HTTPException(504, "The request timed out. Try again or use a quick question.") from None
         except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError):
             raise HTTPException(502, "Couldn’t interpret that question. Try rephrasing it or use a quick question.") from None
 
@@ -95,7 +98,7 @@ async def ask(request: Question, db: Session = Depends(get_db)):
         # Release the connection used by teacher authentication before any remote I/O.
         await run_in_threadpool(db.rollback)
         plan = await interpret(request)
-        source = "Groq"
+        source = "custom"
     if plan.report == "help" and plan.guidance.strip():
         return {"answer": plan.guidance[:900], "rows": [], "source": source}
     if plan.report in ("help", "unsupported"):
