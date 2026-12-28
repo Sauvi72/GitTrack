@@ -1,7 +1,9 @@
 import React, { useState, useEffect } from 'react';
-import { api } from './services/api';
+import { useSyncJobs } from './services/useSyncJobs';
+import { api, ApiError, canUseSessionCookie, SLOW_START_MESSAGE } from './services/api';
 import { Teacher } from './types';
 import { Header } from './components/Header';
+import { Assistant } from './components/Assistant';
 import { OverviewPage } from './pages/OverviewPage';
 import { StudentsPage } from './pages/StudentsPage';
 import { StudentDetailPage } from './pages/StudentDetailPage';
@@ -9,75 +11,92 @@ import { LoginPage } from './pages/LoginPage';
 
 export const App: React.FC = () => {
   const [teacher, setTeacher] = useState<Teacher | null>(null);
-  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(false);
-  const [isInitializing, setIsInitializing] = useState<boolean>(true);
+  const [checking, setChecking] = useState(() => Boolean(localStorage.getItem('opentrack_token')));
+  const [attempt, setAttempt] = useState<number | null>(0);
+  const [slow, setSlow] = useState(false);
+  const [problem, setProblem] = useState('');
   const [currentTab, setCurrentTab] = useState<string>('overview');
   const [studentsEverVisited, setStudentsEverVisited] = useState<boolean>(false);
   const [selectedStudentId, setSelectedStudentId] = useState<number | null>(null);
 
-  const checkAuth = async () => {
+  const sync = useSyncJobs(Boolean(teacher));
+
+  function signedOut() {
+    setAttempt(null);
+    setChecking(false);
+    setProblem('');
+    setTeacher(null);
+    setCurrentTab('overview');
+    setSelectedStudentId(null);
+    setStudentsEverVisited(false);
+  }
+
+  useEffect(() => {
+    window.addEventListener('auth-unauthorized', signedOut);
+    return () => window.removeEventListener('auth-unauthorized', signedOut);
+  }, []);
+
+  useEffect(() => {
+    if (attempt === null) return;
+    let current = true;
+    setSlow(false);
+    setProblem('');
+    const timer = window.setTimeout(() => setSlow(true), 4000);
+    // A cookie-only session can be restored without blocking the sign-in form.
+    async function verify() {
+      if (!current) return;
+      if (!checking && !canUseSessionCookie) {
+        window.clearTimeout(timer);
+        void api.warmUp();
+        return;
+      }
+      try {
+        const profile = await api.getMe();
+        if (!current) return;
+        setTeacher(profile);
+        setChecking(false);
+        setAttempt(null);
+      } catch (error) {
+        if (!current) return;
+        if (!checking || (error instanceof ApiError && error.status === 401)) {
+          signedOut();
+        } else {
+          setProblem(error instanceof ApiError && error.status === 408
+            ? error.message : 'Couldn’t verify your session. Check your connection and try again.');
+        }
+      } finally {
+        window.clearTimeout(timer);
+      }
+    }
+    // Avoid starting a duplicate request during StrictMode's setup/cleanup cycle.
+    void Promise.resolve().then(verify);
+    return () => {
+      current = false;
+      window.clearTimeout(timer);
+    };
+  }, [attempt, checking]);
+
+  function loggedIn(profile?: Teacher) {
+    if (profile) {
+      setTeacher(profile);
+      setAttempt(null);
+    } else {
+      // Compatibility with API versions that only return the token.
+      setChecking(true);
+      setAttempt(0);
+    }
+  }
+
+  const handleLogout = async () => {
     try {
-      const me = await api.getMe();
-      setTeacher(me);
-      setIsAuthenticated(true);
-    } catch {
-      setIsAuthenticated(false);
-      setTeacher(null);
+      await api.logout();
     } finally {
-      setIsInitializing(false);
+      signedOut();
     }
   };
 
-  useEffect(() => {
-    checkAuth();
-
-    const handleUnauthorized = () => {
-      setIsAuthenticated(false);
-      setTeacher(null);
-    };
-
-    window.addEventListener('auth-unauthorized', handleUnauthorized);
-    return () => window.removeEventListener('auth-unauthorized', handleUnauthorized);
-  }, []);
-
-  const handleLogout = async () => {
-    await api.logout();
-    setIsAuthenticated(false);
-    setTeacher(null);
-  };
-
-  if (isInitializing) {
-    return (
-      <div className="min-h-screen bg-[#09261a] flex flex-col items-center justify-center px-6">
-        <div className="flex flex-col items-center gap-5 w-full max-w-xs">
-          <div className="flex items-center gap-3">
-            <div className="w-11 h-11 rounded-2xl overflow-hidden border border-white/20 shadow-lg bg-[#353b4e] shrink-0">
-              <img src="/logo.png" alt="GitTrack Logo" className="w-full h-full object-cover" />
-            </div>
-            <div>
-              <h1 className="text-xl font-extrabold text-white tracking-tight leading-none">GitTrack</h1>
-              <p className="text-[11px] text-[#a0b5a8] font-medium mt-1">Student Contribution Tracker</p>
-            </div>
-          </div>
-
-          <div
-            role="progressbar"
-            aria-label="Loading GitTrack"
-            className="w-full h-1.5 bg-[#143d2b] rounded-full overflow-hidden shadow-inner"
-          >
-            <div className="h-full w-1/2 rounded-full bg-gradient-to-r from-[#10b981] via-[#e5b263] to-[#10b981] animate-loading-bar" />
-          </div>
-
-          <span className="text-xs text-[#a0b5a8] font-medium tracking-wide">
-            Preparing your workspace...
-          </span>
-        </div>
-      </div>
-    );
-  }
-
-  if (!isAuthenticated) {
-    return <LoginPage onLoginSuccess={checkAuth} />;
+  if (!teacher && !checking) {
+    return <LoginPage onLoginStart={() => setAttempt(null)} onLoginSuccess={loggedIn} />;
   }
 
   return (
@@ -95,15 +114,44 @@ export const App: React.FC = () => {
       />
 
       <main className="p-4 sm:p-6 lg:p-8 flex-1 max-w-7xl w-full mx-auto">
-        {selectedStudentId ? (
+        {checking && (
+          <div className="mb-5 flex flex-wrap items-center gap-3 rounded-xl border border-[#d6e9da] bg-[#edf6ef] px-4 py-3 text-sm text-[#1a5132]">
+            {problem ? (
+              <>
+                <span role="alert">{problem}</span>
+                <button className="rounded-lg bg-[#0d3824] px-4 py-2 font-semibold text-white"
+                  onClick={() => setAttempt(n => (n ?? 0) + 1)}>Retry</button>
+              </>
+            ) : (
+              <span role="status" className="flex items-center gap-2">
+                <span aria-hidden className="h-2 w-2 rounded-full bg-emerald-600 motion-safe:animate-pulse" />
+                {slow ? SLOW_START_MESSAGE : 'Checking your session…'}
+              </span>
+            )}
+          </div>
+        )}
+        {sync.notice && (
+          <div role={sync.notice.error ? 'alert' : 'status'}
+            className={`mb-4 flex justify-between gap-3 rounded-xl px-4 py-3 text-sm ${sync.notice.error
+              ? 'bg-red-50 text-red-800' : 'bg-[#eaf4ed] text-[#1e613b]'}`}>
+            {sync.notice.text}
+            <button onClick={sync.dismiss} className="font-bold">Dismiss</button>
+          </div>
+        )}
+        {teacher && selectedStudentId ? (
           <StudentDetailPage
+            key={selectedStudentId}
             studentId={selectedStudentId}
+            sync={sync}
             onBack={() => setSelectedStudentId(null)}
           />
         ) : null}
 
         <div className={!selectedStudentId && currentTab === 'overview' ? '' : 'hidden'}>
           <OverviewPage
+            revision={sync.revision}
+            active={!!teacher && !selectedStudentId && currentTab === 'overview'}
+            checking={checking}
             onSelectStudent={(id) => setSelectedStudentId(id)}
             onNavigateTab={(tab) => {
               if (tab === 'students') setStudentsEverVisited(true);
@@ -112,12 +160,19 @@ export const App: React.FC = () => {
           />
         </div>
 
-        {studentsEverVisited && (
+        {teacher && studentsEverVisited && (
           <div className={!selectedStudentId && currentTab === 'students' ? '' : 'hidden'}>
-            <StudentsPage onSelectStudent={(id) => setSelectedStudentId(id)} />
+            <StudentsPage sync={sync} active={!selectedStudentId && currentTab === 'students'} onSelectStudent={(id) => setSelectedStudentId(id)} />
           </div>
         )}
       </main>
+      {teacher && <Assistant key={teacher.id} studentId={selectedStudentId}
+        onSelect={id => {
+          setStudentsEverVisited(true);
+          setCurrentTab('students');
+          setSelectedStudentId(id);
+          window.scrollTo({ top: 0 });
+        }} />}
     </div>
   );
 };

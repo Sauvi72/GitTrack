@@ -2,7 +2,7 @@ import datetime
 from typing import Dict, Any, List, Optional, Tuple
 import zoneinfo
 from sqlalchemy.orm import Session
-from sqlalchemy import func, desc, case
+from sqlalchemy import func, desc, case, select
 
 from app.core.config import settings
 from app.models.student import Student
@@ -34,7 +34,7 @@ def get_timezone_bounds(
 
     if normalized_range == "today":
         start_local = now_local.replace(hour=0, minute=0, second=0, microsecond=0)
-        end_local = start_local + datetime.timedelta(days=1)
+        end_local = start_local + datetime.timedelta(days=1, microseconds=-1)
     elif normalized_range in ("7d", "1w", "last_7_days", "last 7 days"):
         start_local = now_local - datetime.timedelta(days=7)
         end_local = now_local
@@ -137,327 +137,159 @@ class AnalyticsService:
         date_from: Optional[str] = None,
         date_to: Optional[str] = None,
         filter_by: str = "created",
-        tz: Optional[str] = None
+        tz: Optional[str] = None,
+        compact: bool = False,
     ) -> Dict[str, Any]:
-        """Aggregate high-level contribution metrics strictly from the local database."""
-        total_students = self.db.query(func.count(Student.id)).filter(Student.is_active == True).scalar() or 0
-
-        date_col = PullRequest.merged_at if filter_by == "merged" else PullRequest.created_at_github
-
-        # PR query with date filtering
-        pr_query = self.db.query(PullRequest)
-        pr_query = apply_date_filter(pr_query, date_col, date_from, date_to, date_range, tz_name=tz)
-
-        total_prs = pr_query.count()
-        merged_prs = pr_query.filter(PullRequest.status == "MERGED").count()
-        open_prs = pr_query.filter(PullRequest.status == "OPEN").count()
-        closed_unmerged_prs = pr_query.filter(PullRequest.status == "CLOSED_UNMERGED").count()
-
-        merge_percentage = round((merged_prs / total_prs * 100.0), 1) if total_prs > 0 else 0.0
-
-        # Distinct repositories & organizations in filtered window
-        distinct_repos = pr_query.with_entities(PullRequest.repository_full_name).distinct().count()
-        distinct_orgs = (
-            pr_query.filter(PullRequest.organization_name.isnot(None))
-            .with_entities(PullRequest.organization_name)
-            .distinct()
-            .count()
-        )
-
-        # Code churn metrics
-        churn = (
-            pr_query.with_entities(
-                func.sum(PullRequest.additions).label("additions"),
-                func.sum(PullRequest.deletions).label("deletions"),
-                func.sum(PullRequest.changed_files).label("changed_files")
-            ).first()
-        )
-        total_additions = int(churn.additions or 0) if churn else 0
-        total_deletions = int(churn.deletions or 0) if churn else 0
-        total_changed_files = int(churn.changed_files or 0) if churn else 0
-
-        # Today metrics (computed with local timezone)
-        today_start, today_end = get_timezone_bounds(date_range="today", tz_name=tz)
-        today_prs_query = self.db.query(PullRequest).filter(
-            PullRequest.created_at_github >= today_start,
-            PullRequest.created_at_github <= today_end
-        )
-        prs_today = today_prs_query.count()
-        merged_today = today_prs_query.filter(PullRequest.status == "MERGED").count()
-        open_today = today_prs_query.filter(PullRequest.status == "OPEN").count()
-        closed_unmerged_today = today_prs_query.filter(PullRequest.status == "CLOSED_UNMERGED").count()
-
-        # Last synchronization
-        last_sync = self.db.query(func.max(SyncLog.finished_at)).filter(SyncLog.status == "SUCCESS").scalar()
-
+        pr = PullRequest
+        date_col = pr.merged_at if filter_by == "merged" else pr.created_at_github
+        active_count = select(func.count(Student.id)).where(Student.is_active.is_(True)).scalar_subquery()
+        metrics = self._active_prs(*self._counts(), active_count.label("students"))
+        if not compact:
+            last_sync = select(func.max(SyncLog.finished_at)).where(SyncLog.status == "SUCCESS").scalar_subquery()
+            metrics = metrics.add_columns(
+                func.count(pr.repository_full_name.distinct()).label("repos"),
+                func.count(pr.organization_name.distinct()).label("orgs"),
+                func.sum(pr.additions).label("additions"),
+                func.sum(pr.deletions).label("deletions"),
+                func.sum(pr.changed_files).label("files"),
+                last_sync.label("last_sync"),
+            )
+        row = apply_date_filter(metrics, date_col, date_from, date_to, date_range, tz).one()
+        summary = {
+            "total_students": row.students,
+            "total_prs": row.total,
+            "merged_prs": row.merged,
+            "open_prs": row.open_count,
+            "closed_unmerged_prs": row.closed,
+            "merge_percentage": round(100 * row.merged / row.total, 1) if row.total else 0.0,
+        }
+        if compact:
+            return summary
+        today = apply_date_filter(
+            self._active_prs(*self._counts()), pr.created_at_github, date_range="today", tz_name=tz,
+        ).one()
         return {
-            "total_students": total_students,
-            "total_prs": total_prs,
-            "merged_prs": merged_prs,
-            "open_prs": open_prs,
-            "closed_unmerged_prs": closed_unmerged_prs,
-            "merge_percentage": merge_percentage,
-            "prs_today": prs_today,
-            "merged_today": merged_today,
-            "open_today": open_today,
-            "closed_unmerged_today": closed_unmerged_today,
-            "total_repositories": distinct_repos,
-            "total_organizations": distinct_orgs,
-            "total_additions": total_additions,
-            "total_deletions": total_deletions,
-            "total_changed_files": total_changed_files,
-            "last_synced_at": last_sync.isoformat() if last_sync else None
+            **summary,
+            "prs_today": today.total,
+            "merged_today": today.merged,
+            "open_today": today.open_count,
+            "closed_unmerged_today": today.closed,
+            "total_repositories": row.repos,
+            "total_organizations": row.orgs,
+            "total_additions": row.additions or 0,
+            "total_deletions": row.deletions or 0,
+            "total_changed_files": row.files or 0,
+            "last_synced_at": row.last_sync.isoformat() if row.last_sync else None,
         }
 
-    def get_leaderboard(
-        self,
-        limit: int = 10,
-        sort_by: str = "merged",
-        date_range: Optional[str] = None,
-        date_from: Optional[str] = None,
-        date_to: Optional[str] = None,
-        tz_name: Optional[str] = None
-    ) -> List[Dict[str, Any]]:
-        """Rank active students by merged PRs or total PRs within the specified date range."""
-        students = self.db.query(Student).filter(Student.is_active == True).all()
-        board = []
+    def _active_prs(self, *columns):
+        return (self.db.query(*columns).select_from(PullRequest)
+                .join(Student, Student.id == PullRequest.student_id)
+                .filter(Student.is_active.is_(True)))
 
-        start_utc, end_utc = get_timezone_bounds(
-            date_range=date_range,
-            date_from=date_from,
-            date_to=date_to,
-            tz_name=tz_name
+    @staticmethod
+    def _counts():
+        status = PullRequest.status
+        return (
+            func.count().label("total"),
+            func.count().filter(status == "MERGED").label("merged"),
+            func.count().filter(status == "OPEN").label("open_count"),
+            func.count().filter(status == "CLOSED_UNMERGED").label("closed"),
         )
-        today_start, today_end = get_timezone_bounds(date_range="today", tz_name=tz_name)
 
-        for s in students:
-            prs = self.db.query(PullRequest).filter(PullRequest.student_id == s.id)
-            if start_utc:
-                prs = prs.filter(PullRequest.created_at_github >= start_utc)
-            if end_utc:
-                prs = prs.filter(PullRequest.created_at_github <= end_utc)
+    def get_leaderboard(
+        self, limit: int = 10, sort_by: str = "merged",
+        date_range: Optional[str] = None, date_from: Optional[str] = None,
+        date_to: Optional[str] = None, tz_name: Optional[str] = None
+    ) -> List[Dict[str, Any]]:
+        # Aggregate before joining. Keep students with no PRs, even for narrow ranges.
+        sid, created = PullRequest.student_id, PullRequest.created_at_github
+        period = apply_date_filter(
+            self.db.query(sid, *self._counts()), created, date_from, date_to, date_range, tz_name,
+        ).group_by(sid).subquery()
+        today = apply_date_filter(
+            self.db.query(sid, func.count().label("n")), created, date_range="today", tz_name=tz_name,
+        ).group_by(sid).subquery()
+        total = func.coalesce(period.c.total, 0)
+        merged = func.coalesce(period.c.merged, 0)
+        first, second = (total, merged) if sort_by == "total" else (merged, total)
+        rows = (
+            self.db.query(Student, total.label("total"), merged.label("merged"),
+                          period.c.open_count, period.c.closed, today.c.n)
+            .outerjoin(period, period.c.student_id == Student.id)
+            .outerjoin(today, today.c.student_id == Student.id)
+            .filter(Student.is_active.is_(True))
+            .order_by(first.desc(), second.desc(), Student.id)
+            .limit(limit).all()
+        )
+        return [{
+            "student_id": student.id,
+            "github_username": student.github_username,
+            "display_name": student.display_name or student.github_username,
+            "profile_url": student.profile_url,
+            "total_prs": n, "merged_prs": m,
+            "open_prs": opened or 0, "closed_unmerged_prs": closed or 0,
+            "merge_percentage": round(100 * m / n, 1) if n else 0.0,
+            "prs_today": today_count or 0,
+            "last_synced_at": student.last_synced_at.isoformat() if student.last_synced_at else None,
+        } for student, n, m, opened, closed, today_count in rows]
 
-            total = prs.count()
-            merged = prs.filter(PullRequest.status == "MERGED").count()
-            open_count = prs.filter(PullRequest.status == "OPEN").count()
-            closed_unmerged = prs.filter(PullRequest.status == "CLOSED_UNMERGED").count()
-            pct = round((merged / total * 100.0), 1) if total > 0 else 0.0
-
-            # Today's PRs
-            prs_today = self.db.query(PullRequest).filter(
-                PullRequest.student_id == s.id,
-                PullRequest.created_at_github >= today_start,
-                PullRequest.created_at_github <= today_end
-            ).count()
-
-            board.append({
-                "student_id": s.id,
-                "github_username": s.github_username,
-                "display_name": s.display_name or s.github_username,
-                "profile_url": s.profile_url,
-                "total_prs": total,
-                "merged_prs": merged,
-                "open_prs": open_count,
-                "closed_unmerged_prs": closed_unmerged,
-                "merge_percentage": pct,
-                "prs_today": prs_today,
-                "last_synced_at": s.last_synced_at.isoformat() if s.last_synced_at else None
-            })
-
-        if sort_by == "total":
-            board.sort(key=lambda x: (x["total_prs"], x["merged_prs"]), reverse=True)
-        else:
-            board.sort(key=lambda x: (x["merged_prs"], x["total_prs"]), reverse=True)
-
-        return board[:limit]
+    def _local_bucket(self, unit, tz):
+        created = PullRequest.created_at_github
+        if self.db.get_bind().dialect.name == "postgresql":
+            local = func.timezone(tz.key, func.timezone("UTC", created))
+            return func.date_trunc(unit, local)
+        # SQLite has no timezone database. Use the same zone rules as the filters.
+        def local_bucket(value):
+            date = datetime.datetime.fromisoformat(value).replace(tzinfo=datetime.timezone.utc).astimezone(tz)
+            return date.strftime({"hour": "%Y-%m-%d %H:00", "day": "%Y-%m-%d", "month": "%Y-%m-01"}[unit])
+        self.db.connection().connection.driver_connection.create_function("local_bucket", 1, local_bucket)
+        return func.local_bucket(created)
 
     def get_activity_timeline(
-        self,
-        days: Optional[int] = None,
-        date_range: Optional[str] = None,
-        date_from: Optional[str] = None,
-        date_to: Optional[str] = None,
+        self, days: Optional[int] = None, date_range: Optional[str] = None,
+        date_from: Optional[str] = None, date_to: Optional[str] = None,
         tz_name: Optional[str] = None
     ) -> List[Dict[str, Any]]:
-        """Group PR creation and merge events for charting, respecting date filters."""
+        """Group by local creation time. Merged counts describe the same cohort of PRs."""
         import calendar
-        tz_str = tz_name or settings.DEFAULT_TIMEZONE or "Asia/Kolkata"
-        try:
-            tz = zoneinfo.ZoneInfo(tz_str)
-        except Exception:
-            tz = zoneinfo.ZoneInfo("Asia/Kolkata")
+        tz = zoneinfo.ZoneInfo(tz_name or settings.DEFAULT_TIMEZONE)
+        now = datetime.datetime.now(tz)
+        key = (date_range or "").lower().strip().replace(" ", "_")
+        unit, fmt = "day", "%Y-%m-%d"
+        labels = []
+        if days is not None:
+            start = now.date() - datetime.timedelta(days=days - 1)
+            date_from, date_to = start.isoformat(), now.date().isoformat()
+            labels = [(start + datetime.timedelta(days=i)).isoformat() for i in range(days)]
+        elif date_from or date_to:
+            pass  # group custom ranges by local day, with no unbounded gap filling
+        elif key == "today":
+            unit, fmt = "hour", "%H:00"
+            labels = [f"{i:02d}:00" for i in range(24)]
+        elif key == "this_week":
+            start = now.date() - datetime.timedelta(days=now.weekday())
+            fmt = "%a (%m-%d)"
+            labels = [(start + datetime.timedelta(days=i)).strftime(fmt) for i in range(7)]
+        elif key == "this_month":
+            labels = [now.replace(day=i).strftime(fmt) for i in range(1, calendar.monthrange(now.year, now.month)[1]+1)]
+        elif key == "this_year":
+            unit, fmt = "month", "%b"
+            labels = list(calendar.month_abbr)[1:]
+        elif key in ("", "all", "all_time", "1y"):
+            unit, fmt = "month", "%Y-%m"
 
-        now_local = datetime.datetime.now(tz)
-        normalized_range = (date_range or "").lower().strip()
-
-        # Case 1: Today -> 24 hourly bins across today (00:00 to 23:00)
-        if normalized_range == "today":
-            start_local = now_local.replace(hour=0, minute=0, second=0, microsecond=0)
-            end_local = start_local + datetime.timedelta(days=1)
-            start_utc = start_local.astimezone(datetime.timezone.utc).replace(tzinfo=None)
-            end_utc = end_local.astimezone(datetime.timezone.utc).replace(tzinfo=None)
-
-            rows = self.db.query(PullRequest.created_at_github, PullRequest.status).filter(
-                PullRequest.created_at_github >= start_utc,
-                PullRequest.created_at_github <= end_utc
-            ).all()
-
-            hour_buckets: Dict[int, Dict[str, int]] = {h: {"created": 0, "merged": 0} for h in range(24)}
-            for created_at, pr_status in rows:
-                if created_at:
-                    pr_local = created_at.replace(tzinfo=datetime.timezone.utc).astimezone(tz)
-                    if pr_local.date() == start_local.date():
-                        hour_buckets[pr_local.hour]["created"] += 1
-                        if pr_status == "MERGED":
-                            hour_buckets[pr_local.hour]["merged"] += 1
-
-            return [
-                {
-                    "date": f"{h:02d}:00",
-                    "created": hour_buckets[h]["created"],
-                    "merged": hour_buckets[h]["merged"],
-                    "closed_unmerged": 0,
-                }
-                for h in range(24)
-            ]
-
-        # Case 2: This Week -> daily from Monday to Sunday of current week
-        elif normalized_range in ("this_week", "this week"):
-            monday = now_local - datetime.timedelta(days=now_local.weekday())
-            start_local = monday.replace(hour=0, minute=0, second=0, microsecond=0)
-            end_local = start_local + datetime.timedelta(days=7)
-            start_utc = start_local.astimezone(datetime.timezone.utc).replace(tzinfo=None)
-            end_utc = end_local.astimezone(datetime.timezone.utc).replace(tzinfo=None)
-
-            rows = self.db.query(PullRequest.created_at_github, PullRequest.status).filter(
-                PullRequest.created_at_github >= start_utc,
-                PullRequest.created_at_github <= end_utc
-            ).all()
-
-            day_names = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
-            buckets: Dict[datetime.date, Dict[str, int]] = {}
-            dates_order = []
-            for i in range(7):
-                d = (start_local + datetime.timedelta(days=i)).date()
-                dates_order.append((d, f"{day_names[i]} ({d.isoformat()[5:]})"))
-                buckets[d] = {"created": 0, "merged": 0}
-
-            for created_at, pr_status in rows:
-                if created_at:
-                    d = created_at.replace(tzinfo=datetime.timezone.utc).astimezone(tz).date()
-                    if d in buckets:
-                        buckets[d]["created"] += 1
-                        if pr_status == "MERGED":
-                            buckets[d]["merged"] += 1
-
-            return [
-                {
-                    "date": label,
-                    "created": buckets[d]["created"],
-                    "merged": buckets[d]["merged"],
-                    "closed_unmerged": 0,
-                }
-                for d, label in dates_order
-            ]
-
-        # Case 3: This Month -> days from day 1 to end of current month
-        elif normalized_range in ("this_month", "this month"):
-            start_local = now_local.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-            _, num_days = calendar.monthrange(now_local.year, now_local.month)
-            end_local = start_local + datetime.timedelta(days=num_days)
-            start_utc = start_local.astimezone(datetime.timezone.utc).replace(tzinfo=None)
-            end_utc = end_local.astimezone(datetime.timezone.utc).replace(tzinfo=None)
-
-            rows = self.db.query(PullRequest.created_at_github, PullRequest.status).filter(
-                PullRequest.created_at_github >= start_utc,
-                PullRequest.created_at_github <= end_utc
-            ).all()
-
-            buckets = {}
-            dates_order = []
-            for d_num in range(1, num_days + 1):
-                d = start_local.replace(day=d_num).date()
-                dates_order.append((d, d.isoformat()))
-                buckets[d] = {"created": 0, "merged": 0}
-
-            for created_at, pr_status in rows:
-                if created_at:
-                    d = created_at.replace(tzinfo=datetime.timezone.utc).astimezone(tz).date()
-                    if d in buckets:
-                        buckets[d]["created"] += 1
-                        if pr_status == "MERGED":
-                            buckets[d]["merged"] += 1
-
-            return [
-                {
-                    "date": label,
-                    "created": buckets[d]["created"],
-                    "merged": buckets[d]["merged"],
-                    "closed_unmerged": 0,
-                }
-                for d, label in dates_order
-            ]
-
-        # Case 4: This Year -> 12 months (Jan..Dec)
-        elif normalized_range in ("this_year", "this year"):
-            start_local = now_local.replace(month=1, day=1, hour=0, minute=0, second=0, microsecond=0)
-            end_local = now_local.replace(month=12, day=31, hour=23, minute=59, second=59)
-            start_utc = start_local.astimezone(datetime.timezone.utc).replace(tzinfo=None)
-            end_utc = end_local.astimezone(datetime.timezone.utc).replace(tzinfo=None)
-
-            rows = self.db.query(PullRequest.created_at_github, PullRequest.status).filter(
-                PullRequest.created_at_github >= start_utc,
-                PullRequest.created_at_github <= end_utc
-            ).all()
-
-            month_names = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
-            month_buckets = {m: {"created": 0, "merged": 0} for m in range(1, 13)}
-            for created_at, pr_status in rows:
-                if created_at:
-                    pr_local = created_at.replace(tzinfo=datetime.timezone.utc).astimezone(tz)
-                    if pr_local.year == now_local.year:
-                        month_buckets[pr_local.month]["created"] += 1
-                        if pr_status == "MERGED":
-                            month_buckets[pr_local.month]["merged"] += 1
-
-            return [
-                {
-                    "date": month_names[m - 1],
-                    "created": month_buckets[m]["created"],
-                    "merged": month_buckets[m]["merged"],
-                    "closed_unmerged": 0,
-                }
-                for m in range(1, 13)
-            ]
-
-        # Case 5: Default / All Time / days=30
-        effective_days = days or 30
-        start_date = (
-            datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=effective_days)
-        ).date()
-
-        prs = (
-            self.db.query(PullRequest)
-            .filter(PullRequest.created_at_github >= start_date)
-            .all()
+        bucket = self._local_bucket(unit, tz).label("bucket")
+        query = apply_date_filter(
+            self._active_prs(bucket, *self._counts()), PullRequest.created_at_github,
+            date_from, date_to, date_range, tz.key,
         )
-
-        timeline_map: Dict[str, Dict[str, int]] = {}
-        for i in range(effective_days + 1):
-            day_str = (start_date + datetime.timedelta(days=i)).isoformat()
-            timeline_map[day_str] = {"date": day_str, "created": 0, "merged": 0, "closed_unmerged": 0}
-
-        for pr in prs:
-            if pr.created_at_github:
-                d_str = pr.created_at_github.date().isoformat()
-                if d_str in timeline_map:
-                    timeline_map[d_str]["created"] += 1
-                    if pr.status == "MERGED":
-                        timeline_map[d_str]["merged"] += 1
-                    elif pr.status == "CLOSED_UNMERGED":
-                        timeline_map[d_str]["closed_unmerged"] += 1
-
-        return sorted(timeline_map.values(), key=lambda x: x["date"])
+        data = {label: {"date": label, "created": 0, "merged": 0, "closed_unmerged": 0} for label in labels}
+        for row in query.group_by(bucket).order_by(bucket):
+            dt = datetime.datetime.fromisoformat(row.bucket) if isinstance(row.bucket, str) else row.bucket
+            label = dt.strftime(fmt)
+            data[label] = {"date": label, "created": row.total, "merged": row.merged, "closed_unmerged": row.closed}
+        return list(data.values())
 
     def get_top_repositories(
         self,
@@ -474,7 +306,7 @@ class AnalyticsService:
             date_to=date_to,
             tz_name=tz_name
         )
-        query = self.db.query(
+        query = self._active_prs(
             PullRequest.repository_full_name,
             func.count(PullRequest.id).label("total"),
             func.sum(case((PullRequest.status == "MERGED", 1), else_=0)).label("merged")
@@ -515,7 +347,7 @@ class AnalyticsService:
             date_to=date_to,
             tz_name=tz_name
         )
-        query = self.db.query(
+        query = self._active_prs(
             PullRequest.organization_name,
             func.count(PullRequest.id).label("total"),
             func.sum(case((PullRequest.status == "MERGED", 1), else_=0)).label("merged")
@@ -556,7 +388,7 @@ class AnalyticsService:
         and sync coverage status strictly from the local database.
         Zero GitHub API calls!
         """
-        student = self.db.query(Student).filter(Student.id == student_id).first()
+        student = self.db.get(Student, student_id)
         if not student:
             return {}
 
@@ -575,7 +407,11 @@ class AnalyticsService:
         if end_utc:
             query = query.filter(date_col <= end_utc)
 
-        prs = query.all()
+        # Fetch only the fields used in the breakdown, without allocating ORM objects.
+        prs = query.with_entities(
+            PullRequest.status, PullRequest.additions, PullRequest.deletions, PullRequest.changed_files,
+            PullRequest.repository_full_name, PullRequest.organization_name, PullRequest.created_at_github,
+        ).all()
         total = len(prs)
         merged = sum(1 for p in prs if p.status == "MERGED")
         open_count = sum(1 for p in prs if p.status == "OPEN")
@@ -586,23 +422,14 @@ class AnalyticsService:
         deletions = sum(p.deletions for p in prs)
         changed_files = sum(p.changed_files for p in prs)
 
-        # 9. Number of PRs merged during the selected period (by merged_at)
-        merged_in_period_query = self.db.query(PullRequest).filter(
-            PullRequest.student_id == student_id,
-            PullRequest.status == "MERGED",
-            PullRequest.merged_at.isnot(None)
-        )
+        merged_condition = (PullRequest.status == "MERGED") & PullRequest.merged_at.isnot(None)
         if start_utc:
-            merged_in_period_query = merged_in_period_query.filter(PullRequest.merged_at >= start_utc)
+            merged_condition &= PullRequest.merged_at >= start_utc
         if end_utc:
-            merged_in_period_query = merged_in_period_query.filter(PullRequest.merged_at <= end_utc)
-        prs_merged_in_period = merged_in_period_query.count()
-
-        # 10. Number of PRs currently open overall (across all time in DB)
-        prs_currently_open_overall = self.db.query(PullRequest).filter(
-            PullRequest.student_id == student_id,
-            PullRequest.status == "OPEN"
-        ).count()
+            merged_condition &= PullRequest.merged_at <= end_utc
+        total_stored_all_time, prs_currently_open_overall, prs_merged_in_period = self.db.query(
+            func.count(), func.count().filter(PullRequest.status == "OPEN"), func.count().filter(merged_condition)
+        ).filter(PullRequest.student_id == student_id).one()
 
         # Repositories breakdown in filtered window
         repo_map: Dict[str, Dict[str, Any]] = {}
@@ -670,7 +497,6 @@ class AnalyticsService:
             .order_by(desc(SyncLog.started_at))
             .first()
         )
-        total_stored_all_time = self.db.query(PullRequest).filter(PullRequest.student_id == student_id).count()
 
         sync_info = {
             "last_successful_sync": student.last_synced_at.isoformat() if student.last_synced_at else None,

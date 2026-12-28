@@ -1,3 +1,4 @@
+import datetime
 import logging
 from typing import List, Dict, Any, Tuple
 from app.services.github_client import GitHubClient
@@ -68,6 +69,20 @@ class PRDiscoveryEngine:
         while True:
             result = self.client.search_pull_requests(query=query, page=page, per_page=per_page)
             total_count = result.get("total_count", 0)
+            # Split capped searches before spending requests on the remaining nine pages.
+            if page == 1 and total_count > 1000:
+                start = datetime.date.fromisoformat(date_from or "2008-01-01")
+                end = datetime.date.fromisoformat(date_to) if date_to else datetime.datetime.now(datetime.timezone.utc).date()
+                if start < end:
+                    middle = start + datetime.timedelta(days=(end - start).days // 2)
+                    for lower, upper in ((start, middle), (middle + datetime.timedelta(days=1), end)):
+                        part, complete = self.search_scope(
+                            username, scope_type, scope_value, lower.isoformat(), upper.isoformat(), date_field
+                        )
+                        items.extend(part)
+                        is_complete = is_complete and complete
+                    return items, is_complete
+                is_complete = False  # one day alone exceeds the search ceiling
             if result.get("incomplete_results", False):
                 is_complete = False
 
@@ -78,9 +93,6 @@ class PRDiscoveryEngine:
 
             # Check if all items fetched or reached GitHub 1000 result maximum
             if len(batch) < per_page or (page * per_page) >= total_count or page >= 10:
-                if total_count > 1000 and (date_from is None and date_to is None):
-                    # Flag that 1000 ceiling was hit and partitioning is recommended
-                    is_complete = False
                 break
 
             page += 1

@@ -29,11 +29,19 @@ def test_auth_login_invalid_password(client):
     assert res.status_code == 401
 
 
-def test_auth_me_unauthorized(client):
-    res = client.get("/api/auth/me")
+def test_auth_me_unauthorized(anonymous_client):
+    res = anonymous_client.get("/api/auth/me")
     assert res.status_code == 401
 
 
 def test_auth_logout(client):
     res = client.post("/api/auth/logout")
     assert res.status_code == 200
+
+@pytest.mark.parametrize("method,path", [
+    ("GET", "/students"), ("DELETE", "/students/1"), ("POST", "/sync-all"),
+    ("GET", "/reports/csv"), ("GET", "/dashboard/summary"),
+    ("GET", "/scopes"), ("GET", "/pull-requests"),
+])
+def test_teacher_only_routes(anonymous_client, method, path):
+    assert anonymous_client.request(method, "/api" + path).status_code == 401

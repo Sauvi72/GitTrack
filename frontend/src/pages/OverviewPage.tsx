@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Users,
   GitPullRequest,
@@ -12,118 +12,69 @@ import {
   ArrowRight,
   User,
 } from 'lucide-react';
-import {
-  AreaChart,
-  Area,
-  XAxis,
-  YAxis,
-  CartesianGrid,
-  Tooltip,
-  ResponsiveContainer,
-  PieChart,
-  Pie,
-  Cell,
-} from 'recharts';
 import { api } from '../services/api';
-import { DashboardSummary, LeaderboardEntry, ActivityData } from '../types';
+import { DashboardCards, LeaderboardEntry, ActivityData } from '../types';
 import { MetricCard } from '../components/MetricCard';
 
 interface OverviewPageProps {
   onSelectStudent: (id: number) => void;
+  active?: boolean;
+  checking?: boolean;
+  revision?: number;
   onNavigateTab: (tab: string) => void;
 }
 
-// Crisp, high-contrast custom tooltips ensuring all text is perfectly readable
-const CustomAreaTooltip = ({ active, payload, label }: any) => {
-  if (!active || !payload || !payload.length) return null;
+const ActivityChart = React.lazy(() => import('../components/DashboardCharts').then(m => ({ default: m.ActivityChart })));
+const StatusChart = React.lazy(() => import('../components/DashboardCharts').then(m => ({ default: m.StatusChart })));
+
+function ListPlaceholder({ label }: { label: string }) {
   return (
-    <div className="bg-white border border-[#ede6db] rounded-xl p-3 shadow-lg text-xs min-w-[140px] pointer-events-none">
-      <p className="font-bold text-[#11241a] text-xs pb-1 mb-1.5 border-b border-[#f0ebe1]">{label}</p>
-      <div className="space-y-1.5">
-        {payload.map((entry: any, index: number) => (
-          <div key={`area-tip-${index}`} className="flex items-center justify-between gap-3 text-xs">
-            <span className="flex items-center gap-1.5 font-semibold text-[#516358]">
-              <span
-                className="w-2.5 h-2.5 rounded-full shrink-0"
-                style={{ backgroundColor: entry.stroke || entry.color }}
-              />
-              {entry.name}:
-            </span>
-            <span className="font-extrabold text-[#11241a]">{entry.value}</span>
-          </div>
-        ))}
-      </div>
+    <div className="space-y-5 py-2 motion-safe:animate-pulse">
+      <span className="sr-only">{label}</span>
+      {[65, 50, 60, 42].map(width => (
+        <div key={width} className="flex items-center gap-3" aria-hidden>
+          <div className="h-7 w-7 rounded-full bg-[#edf0ea]" />
+          <div className="h-3 rounded bg-[#edf0ea]" style={{ width: width + '%' }} />
+          <div className="ml-auto h-3 w-10 rounded bg-[#edf0ea]" />
+        </div>
+      ))}
     </div>
   );
-};
+}
 
-const CustomPieTooltip = ({ active, payload }: any) => {
-  if (!active || !payload || !payload.length) return null;
-  const item = payload[0];
-  return (
-    <div className="bg-white border border-[#ede6db] rounded-xl px-3 py-1.5 shadow-xl text-xs pointer-events-none z-50 whitespace-nowrap">
-      <div className="flex items-center gap-2">
-        <span
-          className="w-2.5 h-2.5 rounded-full shrink-0"
-          style={{ backgroundColor: item.payload?.color || item.color }}
-        />
-        <span className="font-semibold text-[#516358]">{item.name}:</span>
-        <span className="font-extrabold text-[#11241a]">{item.value}</span>
-      </div>
-    </div>
-  );
-};
-
-export const OverviewPage: React.FC<OverviewPageProps> = ({ onSelectStudent, onNavigateTab }) => {
-  const [summary, setSummary] = useState<DashboardSummary | null>(null);
-  const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
+export const OverviewPage: React.FC<OverviewPageProps> = ({ onSelectStudent, onNavigateTab, active = true, checking = false, revision }) => {
+  const [summary, setSummary] = useState<DashboardCards | null>(null);
+  const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[] | null>(null);
   const [activity, setActivity] = useState<ActivityData | null>(null);
   const [dateRange, setDateRange] = useState<string>('');
-  const [isLoading, setIsLoading] = useState(true);
-  const requestIdRef = useRef(0);
-  const hasPrefetchedRef = useRef(false);
-
-  const fetchRangeBundle = (range: string) =>
-    Promise.all([
-      api.getDashboardSummary(range || undefined),
-      api.getLeaderboard(6, 'merged', range || undefined),
-      api.getActivity(undefined, range || undefined),
-    ]);
-
-  const fetchDashboardData = async () => {
-    const reqId = ++requestIdRef.current;
-    setIsLoading(true);
-    try {
-      const [sumData, leadData, actData] = await fetchRangeBundle(dateRange);
-      if (reqId !== requestIdRef.current) return;
-      setSummary(sumData);
-      setLeaderboard(leadData);
-      setActivity(actData);
-
-      // Warm all other date ranges + first page of Student Directory in background
-      if (!hasPrefetchedRef.current) {
-        hasPrefetchedRef.current = true;
-        const otherRanges = ['today', 'this_week', 'this_month', 'this_year', ''].filter(
-          (r) => r !== dateRange
-        );
-        Promise.allSettled([
-          ...otherRanges.map((r) => fetchRangeBundle(r)),
-          api.getStudents({ page: 1, limit: 50 }),
-        ]);
-      }
-    } catch (err) {
-      console.error('Failed to load dashboard data:', err);
-    } finally {
-      if (reqId === requestIdRef.current) {
-        setIsLoading(false);
-      }
-    }
-  };
+  const [failures, setFailures] = useState<string[]>([]);
+  const [retry, setRetry] = useState(0);
 
   useEffect(() => {
-    fetchDashboardData();
-  }, [dateRange]);
+    if (!active || checking) return;
+    let current = true;
+    // Load the chart library in parallel with the data, after sign-in.
+    void import('../components/DashboardCharts').catch(() => undefined);
+    setFailures([]);
+    setSummary(null);
+    setLeaderboard(null);
+    setActivity(null);
+    const load = <T,>(section: string, result: Promise<T>, show: (value: T) => void) => {
+      result.then(value => {
+        if (current) show(value);
+      }).catch(() => {
+        if (current) setFailures(previous => [...previous, section]);
+      });
+    };
+    const range = dateRange || undefined;
+    load('summary', api.getDashboardSummary(range), setSummary);
+    load('leaderboard', api.getLeaderboard(4, 'merged', range), setLeaderboard);
+    load('activity', api.getActivity(undefined, range), setActivity);
+    return () => { current = false; };
+  }, [active, checking, dateRange, retry, revision]);
 
+  const loadingCards = !summary && !failures.includes('summary');
+  const loadingActivity = !activity && !failures.includes('activity');
   const rangeLabel =
     dateRange === 'today'
       ? 'Today'
@@ -150,7 +101,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({ onSelectStudent, onN
         <div className="border-l-4 border-[#0d3824] pl-3.5 py-0.5">
           <h2 className="text-2xl sm:text-3xl font-extrabold text-[#09261a] tracking-tight">Teacher Overview</h2>
           <p className="text-xs sm:text-sm text-[#4a5a50] font-medium mt-0.5">
-            Real-time contribution analytics calculated from GitHub pull requests.
+            Contributions from the latest GitHub sync.
           </p>
         </div>
 
@@ -178,39 +129,50 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({ onSelectStudent, onN
         </div>
       </div>
 
+      {failures.length > 0 && (
+        <div role="alert" className="text-sm text-rose-800">
+          Couldn’t load {failures.join(', ')}.{' '}
+          <button className="underline" onClick={() => setRetry(n => n + 1)}>Retry</button>
+        </div>
+      )}
       {/* KPI Cards Row (5 Cards exactly as in sample) */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3.5">
         <MetricCard
+          loading={loadingCards}
           title="TOTAL STUDENTS"
-          value={summary?.total_students ?? 0}
+          value={summary?.total_students ?? '—'}
           icon={<Users className="w-5 h-5 text-[#1e613b]" />}
           subtitle="Monitored in class"
           color="slate"
         />
         <MetricCard
+          loading={loadingCards}
           title="TOTAL PRS"
-          value={summary?.total_prs ?? 0}
+          value={summary?.total_prs ?? '—'}
           icon={<GitPullRequest className="w-5 h-5 text-[#b87320]" />}
           subtitle="Authored across scopes"
           color="blue"
         />
         <MetricCard
+          loading={loadingCards}
           title="MERGED PRS"
-          value={summary?.merged_prs ?? 0}
+          value={summary?.merged_prs ?? '—'}
           icon={<GitMerge className="w-5 h-5 text-[#1e613b]" />}
           subtitle="Accepted into upstream"
           color="emerald"
         />
         <MetricCard
+          loading={loadingCards}
           title="OPEN PRS"
-          value={summary?.open_prs ?? 0}
+          value={summary?.open_prs ?? '—'}
           icon={<Code2 className="w-5 h-5 text-[#b87320]" />}
           subtitle="Pending maintainer review"
           color="amber"
         />
         <MetricCard
+          loading={loadingCards}
           title="MERGE RATIO"
-          value={`${summary?.merge_percentage ?? 0}%`}
+          value={summary ? `${summary.merge_percentage}%` : '—'}
           icon={<Percent className="w-5 h-5 text-[#1e613b]" />}
           subtitle="Outcome distribution"
           color="purple"
@@ -228,7 +190,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({ onSelectStudent, onN
               </div>
               <div>
                 <h3 className="font-bold text-[#11241a] text-base leading-tight">PR Activity ({rangeLabel})</h3>
-                <p className="text-xs text-[#516358] font-medium leading-tight mt-0.5">Creation vs. upstream merge dates</p>
+                <p className="text-xs text-[#516358] font-medium leading-tight mt-0.5">PRs by creation date and how many have merged</p>
               </div>
             </div>
             <div className="flex items-center gap-4 text-sm font-semibold text-[#516358]">
@@ -244,72 +206,25 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({ onSelectStudent, onN
           </div>
 
           <div className="h-64 w-full">
-            {activity?.timeline && activity.timeline.length > 0 ? (
-              <ResponsiveContainer width="100%" height="100%">
-                <AreaChart data={activity.timeline} margin={{ top: 12, right: 16, left: -12, bottom: 4 }}>
-                  <defs>
-                    <linearGradient id="colorCreatedForest" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="5%" stopColor="#0d3824" stopOpacity={0.22} />
-                      <stop offset="95%" stopColor="#0d3824" stopOpacity={0.01} />
-                    </linearGradient>
-                    <linearGradient id="colorMergedGold" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="5%" stopColor="#e5b263" stopOpacity={0.25} />
-                      <stop offset="95%" stopColor="#e5b263" stopOpacity={0.01} />
-                    </linearGradient>
-                  </defs>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#f0e9df" vertical={false} />
-                  <XAxis
-                    dataKey="date"
-                    tickFormatter={(val: string) => {
-                      if (!val) return '';
-                      if (val.length === 10 && val.includes('-')) {
-                        return val.slice(5);
-                      }
-                      return val;
-                    }}
-                    axisLine={false}
-                    tickLine={false}
-                    minTickGap={22}
-                    tickMargin={8}
-                    tick={{ fill: '#718076', fontSize: 11, fontWeight: 500 }}
-                  />
-                  <YAxis
-                    axisLine={false}
-                    tickLine={false}
-                    allowDecimals={false}
-                    width={36}
-                    tick={{ fill: '#718076', fontSize: 11 }}
-                  />
-                  <Tooltip content={<CustomAreaTooltip />} />
-                  <Area
-                    type="monotone"
-                    dataKey="created"
-                    name="Created PRs"
-                    stroke="#0d3824"
-                    strokeWidth={2.25}
-                    fillOpacity={1}
-                    fill="url(#colorCreatedForest)"
-                    isAnimationActive={false}
-                    dot={activity.timeline.length <= 12 ? { r: 3, strokeWidth: 2, fill: '#ffffff' } : false}
-                    activeDot={{ r: 5, strokeWidth: 2, fill: '#ffffff' }}
-                  />
-                  <Area
-                    type="monotone"
-                    dataKey="merged"
-                    name="Merged PRs"
-                    stroke="#e5b263"
-                    strokeWidth={2.25}
-                    fillOpacity={1}
-                    fill="url(#colorMergedGold)"
-                    isAnimationActive={false}
-                    dot={activity.timeline.length <= 12 ? { r: 3, strokeWidth: 2, fill: '#ffffff' } : false}
-                    activeDot={{ r: 5, strokeWidth: 2, fill: '#ffffff' }}
-                  />
-                </AreaChart>
-              </ResponsiveContainer>
+            {loadingActivity ? (
+              <div aria-label="Loading activity" role="status" className="flex h-full flex-col justify-evenly motion-safe:animate-pulse">
+                {[1, 2, 3, 4, 5].map(i => (
+                  <div key={i} className="flex items-center gap-3">
+                    <div className="h-3 w-6 rounded bg-[#edf0ea]" />
+                    <div className="h-px flex-1 bg-[#edf0ea]" />
+                  </div>
+                ))}
+                <div className="ml-9 flex justify-between">
+                  {[1, 2, 3, 4, 5, 6].map(i => <div key={i} className="h-3 w-[10%] rounded bg-[#edf0ea]" />)}
+                </div>
+              </div>
+            ) : activity?.timeline && activity.timeline.length > 0 ? (
+              <React.Suspense fallback={<span className="text-xs text-slate-500">Loading chart…</span>}>
+                <ActivityChart activity={activity} />
+              </React.Suspense>
             ) : (
               <div className="h-full flex items-center justify-center text-xs text-[#718076]">
-                No activity records in this time window.
+                {activity ? 'No activity records in this time window.' : 'Activity unavailable'}
               </div>
             )}
           </div>
@@ -333,34 +248,19 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({ onSelectStudent, onN
               {/* Centered Total / Open Count placed at base layer (z-0) */}
               <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none z-0">
                 <span className="text-2xl font-extrabold text-[#11241a] leading-tight">
-                  {summary?.total_prs ?? 0}
+                  {summary?.total_prs ?? '—'}
                 </span>
                 <span className="text-xs text-[#516358] font-bold leading-tight">
-                  {summary?.open_prs ? 'Open PRs' : 'Total PRs'}
+                  Total PRs
                 </span>
               </div>
 
-              {pieData.length > 0 ? (
-                <ResponsiveContainer width="100%" height="100%" className="relative z-10">
-                  <PieChart>
-                    <Pie
-                      data={pieData}
-                      innerRadius={48}
-                      outerRadius={70}
-                      paddingAngle={3}
-                      dataKey="value"
-                      stroke="none"
-                    >
-                      {pieData.map((entry, index) => (
-                        <Cell key={`cell-${index}`} fill={entry.color} />
-                      ))}
-                    </Pie>
-                    <Tooltip
-                      content={<CustomPieTooltip />}
-                      wrapperStyle={{ zIndex: 50, pointerEvents: 'none' }}
-                    />
-                  </PieChart>
-                </ResponsiveContainer>
+              {loadingCards ? (
+                <div aria-hidden className="h-36 w-36 rounded-full border-[22px] border-[#edf0ea] motion-safe:animate-pulse" />
+              ) : pieData.length > 0 ? (
+                <React.Suspense fallback={null}>
+                  <StatusChart pieData={pieData} />
+                </React.Suspense>
               ) : (
                 <div className="w-32 h-32 rounded-full border-8 border-[#0d3824] flex items-center justify-center" />
               )}
@@ -373,7 +273,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({ onSelectStudent, onN
                   <span className="w-2.5 h-2.5 rounded-full bg-[#10b981]" />
                   <span className="font-semibold text-[#11241a]">Merged</span>
                 </span>
-                <span className="font-extrabold text-[#11241a]">{summary?.merged_prs ?? 0}</span>
+                <span className="font-extrabold text-[#11241a]">{summary?.merged_prs ?? '—'}</span>
               </div>
 
               <div className="flex items-center justify-between">
@@ -381,7 +281,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({ onSelectStudent, onN
                   <span className="w-2.5 h-2.5 rounded-full bg-[#0d3824]" />
                   <span className="font-semibold text-[#11241a]">Open</span>
                 </span>
-                <span className="font-extrabold text-[#11241a]">{summary?.open_prs ?? 0}</span>
+                <span className="font-extrabold text-[#11241a]">{summary?.open_prs ?? '—'}</span>
               </div>
 
               <div className="flex items-center justify-between">
@@ -389,7 +289,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({ onSelectStudent, onN
                   <span className="w-2.5 h-2.5 rounded-full bg-[#cbd5e1]" />
                   <span className="font-semibold text-[#11241a]">Closed Unmerged</span>
                 </span>
-                <span className="font-extrabold text-[#11241a]">{summary?.closed_unmerged_prs ?? 0}</span>
+                <span className="font-extrabold text-[#11241a]">{summary?.closed_unmerged_prs ?? '—'}</span>
               </div>
             </div>
           </div>
@@ -411,6 +311,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({ onSelectStudent, onN
               </div>
             </div>
             <button
+              disabled={checking}
               onClick={() => onNavigateTab('students')}
               className="text-sm font-bold text-[#11241a] hover:text-[#0d3824] flex items-center gap-1 transition-colors"
             >
@@ -419,12 +320,16 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({ onSelectStudent, onN
           </div>
 
           <div className="space-y-3">
-            {leaderboard.length === 0 ? (
+            {!leaderboard && !failures.includes('leaderboard') ? (
+              <ListPlaceholder label="Loading rankings…" />
+            ) : !leaderboard ? (
+              <div className="py-8 text-center text-sm text-[#718076]">Leaderboard unavailable</div>
+            ) : leaderboard.length === 0 ? (
               <div className="py-8 text-center text-sm text-[#718076]">
                 No students recorded yet. Add students in the Students tab to track contributions.
               </div>
             ) : (
-              leaderboard.slice(0, 4).map((student, idx) => {
+              leaderboard.map((student, idx) => {
                 // Ratio of merged PRs to total PRs raised by this student
                 const mergeRatio =
                   student.total_prs > 0
@@ -495,7 +400,9 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({ onSelectStudent, onN
           </div>
 
           <div className="space-y-3">
-            {activity?.top_repositories && activity.top_repositories.length > 0 ? (
+            {loadingActivity ? (
+              <ListPlaceholder label="Loading repositories…" />
+            ) : activity?.top_repositories && activity.top_repositories.length > 0 ? (
               activity.top_repositories.slice(0, 5).map((repo) => (
                 <div key={repo.repository} className="flex items-center justify-between text-sm py-1.5">
                   <div className="flex items-center gap-2 min-w-0">
@@ -510,7 +417,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({ onSelectStudent, onN
               ))
             ) : (
               <div className="text-sm text-[#718076] py-6 text-center">
-                No repositories recorded yet.
+                {activity ? 'No repositories recorded yet.' : 'Repositories unavailable'}
               </div>
             )}
           </div>

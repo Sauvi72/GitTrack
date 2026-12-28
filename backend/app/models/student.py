@@ -1,7 +1,6 @@
-import datetime
 from sqlalchemy import Column, Integer, BigInteger, String, Boolean, DateTime
 from sqlalchemy.orm import relationship
-from app.database.session import Base
+from app.database.session import Base, utcnow
 
 
 class Student(Base):
@@ -13,8 +12,8 @@ class Student(Base):
     display_name = Column(String(150), nullable=True)
     profile_url = Column(String(255), nullable=False)
     is_active = Column(Boolean, default=True, nullable=False, index=True)
-    created_at = Column(DateTime, default=lambda: datetime.datetime.now(datetime.timezone.utc), nullable=False)
-    updated_at = Column(DateTime, default=lambda: datetime.datetime.now(datetime.timezone.utc), onupdate=lambda: datetime.datetime.now(datetime.timezone.utc), nullable=False)
+    created_at = Column(DateTime, default=utcnow, nullable=False)
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow, nullable=False)
     last_synced_at = Column(DateTime, nullable=True)
 
     # Relationships

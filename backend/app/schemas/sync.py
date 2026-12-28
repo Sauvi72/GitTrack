@@ -4,6 +4,7 @@ from datetime import datetime
 
 
 class SyncTriggerResponse(BaseModel):
+    job_id: Optional[int] = None
     message: str
     student_id: Optional[int] = None
     status: str

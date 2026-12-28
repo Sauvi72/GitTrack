@@ -7,7 +7,7 @@ from sqlalchemy import func, case
 from app.database.session import get_db
 from app.models.student import Student
 from app.models.pull_request import PullRequest
-from app.schemas.student import StudentCreate, StudentUpdate, StudentResponse, PaginatedStudentResponse, PaginatedStudentResponse
+from app.schemas.student import StudentCreate, StudentUpdate, StudentResponse, PaginatedStudentResponse
 from app.services.github_client import (
     GitHubClient,
     GitHubUserNotFoundError,
@@ -15,7 +15,9 @@ from app.services.github_client import (
     GitHubApiError
 )
 from app.api.sync import run_background_student_sync
+from app.services.sync_queue import enqueue_one
 from app.services.sync_service import SyncService
+from app.services.dashboard_cache import invalidate_dashboard
 
 logger = logging.getLogger("opentrack.api.students")
 router = APIRouter(prefix="/students", tags=["Students"])
@@ -45,7 +47,7 @@ def enrich_students_batch(
         func.coalesce(func.sum(case((PullRequest.status == "CLOSED_UNMERGED", 1), else_=0)), 0).label("closed_unmerged"),
     ).filter(PullRequest.student_id.in_(student_ids))
 
-    if date_range or (date_from and date_to):
+    if date_range or date_from or date_to:
         start_utc, end_utc = get_timezone_bounds(
             date_range=date_range,
             date_from=date_from,
@@ -154,7 +156,7 @@ def get_students(
     # Deterministic stable sort
     base_query = base_query.order_by(Student.created_at.desc(), Student.id.asc())
 
-    total = base_query.count()
+    total = base_query.order_by(None).count()
     students = base_query.offset((page - 1) * limit).limit(limit).all()
 
     enriched = enrich_students_batch(
@@ -198,6 +200,7 @@ def create_student(
             detail=f"Student with GitHub username '{clean_username}' already exists."
         )
 
+    db.rollback()  # release the read connection before waiting for GitHub
     # Validate against GitHub API
     gh_user = None
     try:
@@ -230,7 +233,10 @@ def create_student(
         is_active=True
     )
     db.add(student)
+    db.flush()
+    job_id = None if sync_now else enqueue_one(db, student.id, full=True)
     db.commit()
+    invalidate_dashboard()
     db.refresh(student)
 
     if sync_now:
@@ -240,11 +246,11 @@ def create_student(
             db.refresh(student)
         except Exception as e:
             logger.warning("Initial sync during student creation: %s", e)
-            background_tasks.add_task(run_background_student_sync, student.id, force_full=True)
-    else:
-        # Queue initial full historical synchronization in the background for THIS student only
-        background_tasks.add_task(run_background_student_sync, student.id, force_full=True)
-
+            job_id = enqueue_one(db, student.id, full=True)
+            db.commit()
+    if job_id is not None:
+        background_tasks.add_task(run_background_student_sync, job_id)
+        return StudentResponse.model_validate(student).model_copy(update={"sync_job_id": job_id})
     return enrich_student_metrics(student, db)
 
 
@@ -274,6 +280,7 @@ def update_student(
         student.is_active = payload.is_active
 
     db.commit()
+    invalidate_dashboard()
     db.refresh(student)
     return enrich_student_metrics(student, db)
 
@@ -294,8 +301,10 @@ def delete_student(
     if hard_delete:
         db.delete(student)
         db.commit()
+        invalidate_dashboard()
         return {"message": f"Student '{student.github_username}' permanently deleted."}
     else:
         student.is_active = False
         db.commit()
+        invalidate_dashboard()
         return {"message": f"Student '{student.github_username}' archived successfully."}

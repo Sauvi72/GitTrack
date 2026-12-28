@@ -164,13 +164,15 @@ def test_complete_teacher_workflow_end_to_end(client, monkeypatch):
     }, headers=auth_headers)
     assert scope_res.status_code == 201
 
+    # The test client waits for background tasks. Check the durable job.
+    assert client.get(f"/api/sync-jobs/{student['sync_job_id']}").json()["status"] == "completed"
     # STEP 5: Teacher initiates synchronization
     sync_res = client.post(f"/api/students/{student_id}/sync?background=false", headers=auth_headers)
     assert sync_res.status_code == 200
     sync_data = sync_res.json()
     assert sync_data["status"] == "SUCCESS"
     assert sync_data["details"]["discovered"] == 3
-    assert sync_data["details"]["new_prs"] == 3
+    assert sync_data["details"]["updated_prs"] == 3
 
     # STEP 6: Verify PR Classification in Database
     # Expected: 1 Merged, 1 Open, 1 Closed Unmerged

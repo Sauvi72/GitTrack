@@ -57,7 +57,11 @@ def db_session():
 
 
 @pytest.fixture
-def client(db_session):
+def anonymous_client(db_session, monkeypatch):
+    from app.services.dashboard_cache import invalidate_dashboard
+    invalidate_dashboard()
+    monkeypatch.setattr("app.main.seed_initial_data", lambda: None)
+    monkeypatch.setattr("app.api.sync.SessionLocal", TestingSessionLocal)
     def override_get_db():
         try:
             yield db_session
@@ -68,3 +72,11 @@ def client(db_session):
     with TestClient(app) as test_client:
         yield test_client
     app.dependency_overrides.clear()
+
+
+@pytest.fixture
+def client(anonymous_client):
+    from app.core.security import create_access_token
+    token = create_access_token({"sub": "test_teacher@opentrack.edu"})
+    anonymous_client.headers["Authorization"] = f"Bearer {token}"
+    return anonymous_client

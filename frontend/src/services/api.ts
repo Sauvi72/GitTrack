@@ -5,7 +5,7 @@ import {
   PullRequest,
   TrackingScope,
   SyncLog,
-  DashboardSummary,
+  DashboardCards,
   LeaderboardEntry,
   ActivityData,
   StudentStatistics,
@@ -23,30 +23,60 @@ export class ApiError extends Error {
   }
 }
 
-const CACHE_TTL_MS = 300_000;
+export const SLOW_START_MESSAGE = 'The server may be waking up. This can take about a minute.';
+export const canUseSessionCookie = new URL(API_BASE, window.location.href).origin === window.location.origin;
+const CACHE_TTL_MS = 30_000;
 const responseCache = new Map<string, { data: unknown; expiresAt: number }>();
 
+const pending = new Map<string, Promise<unknown>>();
+let version = 0;
+
 export function invalidateApiCache() {
+  version++;
   responseCache.clear();
+  pending.clear();
 }
 
 async function request<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
-  const method = (options.method || 'GET').toUpperCase();
-  const isCacheableGet =
-    method === 'GET' && !endpoint.startsWith('/sync-status') && !endpoint.startsWith('/auth/me');
-
-  if (isCacheableGet) {
-    const cached = responseCache.get(endpoint);
-    if (cached && Date.now() < cached.expiresAt) {
-      return cached.data as T;
-    }
-  } else if (method !== 'GET') {
-    responseCache.clear();
-  }
-
+  const isRead = (options.method || 'GET') === 'GET';
+  const cacheable = isRead && !endpoint.startsWith('/sync-') && !endpoint.startsWith('/auth/');
+  // A directory search owns its abort signal. Never share a cancellable request.
+  const share = isRead && !options.signal;
   const token = localStorage.getItem('opentrack_token');
+  const key = JSON.stringify([token, endpoint]);
+  const cached = responseCache.get(key);
+  if (cacheable && cached && Date.now() < cached.expiresAt) return cached.data as T;
+  if (share && pending.has(key)) return pending.get(key) as Promise<T>;
+
+  const startVersion = version;
+  // Leave enough time for Render Free to wake up. Do not replay login or mutation requests.
+  const timeoutMs = endpoint === '/auth/me' || endpoint === '/auth/login' ? 90_000
+    : endpoint.startsWith('/dashboard/') ? 30_000 : 0;
+  const controller = timeoutMs && !options.signal ? new AbortController() : null;
+  const timer = controller ? window.setTimeout(() => controller.abort(), timeoutMs) : undefined;
+  const work = fetchJson<T>(endpoint, controller ? { ...options, signal: controller.signal } : options, token)
+    .catch(error => {
+      if (controller?.signal.aborted) throw new ApiError('The server took too long to respond. Please try again.', 408);
+      throw error;
+    });
+  if (share) pending.set(key, work);
+  try {
+    const data = await work;
+    if (!isRead && endpoint !== '/assistant') invalidateApiCache();
+    if (cacheable && version === startVersion && !options.signal?.aborted) {
+      if (responseCache.size >= 64) responseCache.delete(responseCache.keys().next().value!);
+      responseCache.set(key, { data, expiresAt: Date.now() + CACHE_TTL_MS });
+    }
+    return data;
+  } finally {
+    window.clearTimeout(timer);
+    if (pending.get(key) === work) pending.delete(key);
+  }
+}
+
+async function fetchJson<T>(endpoint: string, options: RequestInit, token: string | null): Promise<T> {
   const headers = new Headers(options.headers || {});
-  headers.set('Content-Type', 'application/json');
+  if (options.body) headers.set('Content-Type', 'application/json');
   if (token) {
     headers.set('Authorization', `Bearer ${token}`);
   }
@@ -56,9 +86,9 @@ async function request<T>(endpoint: string, options: RequestInit = {}): Promise<
     headers,
   });
 
-  if (response.status === 401) {
+  if (response.status === 401 && token === localStorage.getItem('opentrack_token')) {
     // If unauthorized, clear token and notify
-    responseCache.clear();
+    invalidateApiCache();
     localStorage.removeItem('opentrack_token');
     window.dispatchEvent(new Event('auth-unauthorized'));
   }
@@ -76,17 +106,36 @@ async function request<T>(endpoint: string, options: RequestInit = {}): Promise<
     throw new ApiError(errorMsg, response.status);
   }
 
-  const data = (await response.json()) as T;
-  if (isCacheableGet) {
-    responseCache.set(endpoint, { data, expiresAt: Date.now() + CACHE_TTL_MS });
-  }
-  return data;
+  return response.json() as Promise<T>;
 }
 
 export const api = {
+  ask: (question: string, studentId: number | null, previous: string | undefined, signal: AbortSignal) =>
+    request<{
+      answer: string;
+      source: 'GitTrack' | 'Groq';
+      rows: { label: string; value: string; student_id?: number }[];
+    }>('/assistant', {
+      method: 'POST', signal,
+      body: JSON.stringify({ question, student_id: studentId, previous }),
+    }),
+  // Wake the public API once while the visitor fills out the form. No polling.
+  warmUp: async () => {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 90_000);
+    try {
+      await fetch(new URL('/', new URL(API_BASE, window.location.href)), {
+        credentials: 'omit', signal: controller.signal, cache: 'no-store',
+      });
+    } catch {
+      // Login handles connection failures independently.
+    } finally {
+      window.clearTimeout(timer);
+    }
+  },
   // Auth
   login: async (email: string, password: string) => {
-    const data = await request<{ access_token: string; expires_in: number }>('/auth/login', {
+    const data = await request<{ access_token: string; expires_in: number; teacher?: Teacher }>('/auth/login', {
       method: 'POST',
       body: JSON.stringify({ email, password }),
     });
@@ -97,6 +146,7 @@ export const api = {
     try {
       await request('/auth/logout', { method: 'POST' });
     } finally {
+      invalidateApiCache();
       localStorage.removeItem('opentrack_token');
     }
   },
@@ -132,7 +182,7 @@ export const api = {
     return request<PaginatedStudents>(`/students${qStr ? `?${qStr}` : ''}`, { signal });
   },
   getStudent: (id: number) => request<Student>(`/students/${id}`),
-  createStudent: (github_username: string, display_name?: string, sync_now = true) =>
+  createStudent: (github_username: string, display_name?: string, sync_now = false) =>
     request<Student>(`/students?sync_now=${sync_now}`, {
       method: 'POST',
       body: JSON.stringify({ github_username, display_name }),
@@ -214,8 +264,8 @@ export const api = {
   },
 
   // Sync
-  syncStudent: (id: number, force_full = false, background = false) =>
-    request<{ message: string; status: string; details?: any }>(
+  syncStudent: (id: number, force_full = false, background = true) =>
+    request<{ message: string; status: string; job_id?: number; details?: any }>(
       `/students/${id}/sync?force_full=${force_full}&background=${background}`,
       { method: 'POST' }
     ),
@@ -224,6 +274,8 @@ export const api = {
       method: 'POST',
     }),
   getSyncLogs: (limit = 30) => request<SyncLog[]>(`/sync-logs?limit=${limit}`),
+  getSyncJob: (id: number) =>
+    request<{ id: number; student_id: number; status: string; detail?: string }>(`/sync-jobs/${id}`),
   getSyncStatus: () =>
     request<{
       is_syncing: boolean;
@@ -237,7 +289,7 @@ export const api = {
     if (date_range) query.set('date_range', date_range);
     if (date_from) query.set('date_from', date_from);
     if (date_to) query.set('date_to', date_to);
-    return request<DashboardSummary>(`/dashboard/summary?${query.toString()}`);
+    return request<DashboardCards>(`/dashboard/summary?compact=true&${query.toString()}`);
   },
   getLeaderboard: (limit = 10, sort_by = 'merged', date_range?: string) => {
     const query = new URLSearchParams({ limit: String(limit), sort_by });
@@ -248,7 +300,7 @@ export const api = {
     const query = new URLSearchParams();
     if (days) query.set('days', String(days));
     if (date_range) query.set('date_range', date_range);
-    return request<ActivityData>(`/dashboard/activity?${query.toString()}`);
+    return request<ActivityData>(`/dashboard/activity?compact=true&${query.toString()}`);
   },
 
   // Reports
@@ -259,6 +311,6 @@ export const api = {
         if (v !== undefined && v !== null && v !== '') query.set(k, String(v));
       });
     }
-    return `/api/reports/csv?${query.toString()}`;
+    return `${API_BASE}/reports/csv?${query.toString()}`;
   },
 };

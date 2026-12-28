@@ -49,6 +49,7 @@ def login(payload: LoginRequest, response: Response, db: Session = Depends(get_d
     return {
         "access_token": access_token,
         "token_type": "bearer",
+        "teacher": teacher,
         "expires_in": settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60
     }
 

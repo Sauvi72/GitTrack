@@ -3,6 +3,7 @@ from app.services.github_client import GitHubClient, GitHubUserNotFoundError
 
 
 def test_create_and_get_students(client, monkeypatch):
+    monkeypatch.setattr("app.api.students.run_background_student_sync", lambda job_id: None)
     # Mock GitHubClient.get_user
     def mock_get_user(self, username):
         if username == "octocat_student":

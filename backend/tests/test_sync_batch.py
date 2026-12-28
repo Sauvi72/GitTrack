@@ -136,3 +136,36 @@ def test_batch_sync_allows_multiple_completed_jobs_for_same_student(db_session, 
     assert summary["failed"] == 0
     db_session.refresh(j2)
     assert j2.status == "completed"
+
+
+def test_rejected_token_aborts_batch_and_releases_unstarted_jobs(db_session, monkeypatch):
+    import pytest
+    from app.services.github_client import GitHubAuthenticationError
+
+    jobs = []
+    for name in ("token-first", "token-second"):
+        student = Student(github_username=name, profile_url=f"https://github.com/{name}")
+        db_session.add(student)
+        db_session.flush()
+        jobs.append(SyncJob(student_id=student.id, priority=1000))
+    db_session.add_all(jobs)
+    db_session.commit()
+    calls = []
+
+    def reject(self, student_id, **kwargs):
+        calls.append(student_id)
+        raise GitHubAuthenticationError()
+
+    monkeypatch.setattr(SyncService, "sync_student", reject)
+    with pytest.raises(GitHubAuthenticationError):
+        run_batch(db_session, GitHubClient(token="fake"), batch_size=2)
+    for job in jobs:
+        db_session.refresh(job)
+        assert job.locked_by is None and job.locked_until is None
+    assert calls == [jobs[0].student_id]
+    assert jobs[0].status == "failed" and jobs[0].last_error == GitHubAuthenticationError.code
+    assert jobs[1].status == "pending" and jobs[1].attempts == 0
+    monkeypatch.setattr(SyncService, "sync_student", lambda *a, **kw: {"status": "SUCCESS"})
+    assert run_batch(db_session, GitHubClient(token="replacement"), batch_size=1)["completed"] == 1
+    db_session.refresh(jobs[1])
+    assert jobs[1].status == "completed"

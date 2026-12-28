@@ -1,9 +1,8 @@
-import datetime
 from sqlalchemy import (
     Column, Integer, BigInteger, String, Boolean, DateTime, ForeignKey, Index, UniqueConstraint
 )
 from sqlalchemy.orm import relationship
-from app.database.session import Base
+from app.database.session import Base, utcnow
 
 
 class PullRequest(Base):
@@ -50,13 +49,14 @@ class PullRequest(Base):
     review_comments = Column(Integer, default=0, nullable=False)
     
     # Internal sync metadata
-    last_checked_at = Column(DateTime, default=lambda: datetime.datetime.now(datetime.timezone.utc), nullable=False)
+    last_checked_at = Column(DateTime, default=utcnow, nullable=False)
 
     # Relationships
     student = relationship("Student", back_populates="pull_requests")
 
     __table_args__ = (
         UniqueConstraint("repository_full_name", "pr_number", name="uq_repo_pr_number"),
+        Index("ix_pr_student_created_id", "student_id", "created_at_github", "id"),
         Index("ix_pr_student_status", "student_id", "status"),
         Index("ix_pr_created_github", "created_at_github"),
     )

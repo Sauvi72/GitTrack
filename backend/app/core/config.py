@@ -1,6 +1,6 @@
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from typing import List, Union
-from pydantic import field_validator, model_validator
+from pydantic import SecretStr, field_validator, model_validator
 import json
 
 
@@ -22,6 +22,7 @@ class Settings(BaseSettings):
     GITHUB_API_BASE_URL: str = "https://api.github.com"
     GITHUB_MAX_RETRIES: int = 3
     GITHUB_RETRY_BACKOFF: float = 1.5
+    GROQ_API_KEY: SecretStr = SecretStr("")
     
     # Initial Teacher Seed
     INITIAL_TEACHER_EMAIL: str = "teacher@opentrack.edu"
@@ -58,12 +59,14 @@ class Settings(BaseSettings):
         import logging
         log = logging.getLogger("opentrack.config")
         if self.APP_ENV.lower() == "production":
+            if self.DATABASE_URL.startswith("sqlite"):
+                raise ValueError("Set DATABASE_URL to the same PostgreSQL database used by the scheduled worker.")
             if "change-in-production" in self.SECRET_KEY or len(self.SECRET_KEY) < 32:
                 import secrets
                 self.SECRET_KEY = secrets.token_hex(32)
                 log.warning("Generated secure random SECRET_KEY for production.")
             if self.INITIAL_TEACHER_PASSWORD == "OpenTrack2026!":
-                log.warning("Using default INITIAL_TEACHER_PASSWORD ('OpenTrack2026!'). You can customize this in environment variables.")
+                log.warning("Configure a non-default INITIAL_TEACHER_PASSWORD before creating a teacher.")
         return self
 
     model_config = SettingsConfigDict(

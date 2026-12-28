@@ -1,7 +1,6 @@
-import datetime
 from sqlalchemy import Column, Integer, String, Boolean, DateTime, Text, ForeignKey, Index
 from sqlalchemy.orm import relationship
-from app.database.session import Base
+from app.database.session import Base, utcnow
 
 
 class SyncLog(Base):
@@ -11,7 +10,7 @@ class SyncLog(Base):
     student_id = Column(Integer, ForeignKey("students.id", ondelete="CASCADE"), nullable=True, index=True)
     scope_id = Column(Integer, ForeignKey("tracking_scopes.id", ondelete="SET NULL"), nullable=True, index=True)
     
-    started_at = Column(DateTime, default=lambda: datetime.datetime.now(datetime.timezone.utc), nullable=False)
+    started_at = Column(DateTime, default=utcnow, nullable=False)
     finished_at = Column(DateTime, nullable=True)
     status = Column(String(30), default="IN_PROGRESS", nullable=False)  # IN_PROGRESS, SUCCESS, FAILED, PARTIAL
     
@@ -27,6 +26,7 @@ class SyncLog(Base):
     scope = relationship("TrackingScope")
 
     __table_args__ = (
+        Index("ix_sync_logs_student_started", "student_id", "started_at"),
         Index("ix_sync_logs_started_at", "started_at"),
     )
 

@@ -17,17 +17,19 @@ import {
   Activity,
   Filter,
 } from 'lucide-react';
+import type { SyncJobs } from '../services/useSyncJobs';
 import { api } from '../services/api';
 import { StudentStatistics, PullRequest } from '../types';
 import { StatusBadge } from '../components/StatusBadge';
 import { MetricCard } from '../components/MetricCard';
 
 interface StudentDetailPageProps {
+  sync: SyncJobs;
   studentId: number;
   onBack: () => void;
 }
 
-export const StudentDetailPage: React.FC<StudentDetailPageProps> = ({ studentId, onBack }) => {
+export const StudentDetailPage: React.FC<StudentDetailPageProps> = ({ studentId, onBack, sync }) => {
   const [stats, setStats] = useState<StudentStatistics | null>(null);
   const [prs, setPrs] = useState<PullRequest[]>([]);
   const [statusFilter, setStatusFilter] = useState<string>('');
@@ -40,71 +42,59 @@ export const StudentDetailPage: React.FC<StudentDetailPageProps> = ({ studentId,
   const [showCustomPicker, setShowCustomPicker] = useState<boolean>(false);
 
   const [isLoading, setIsLoading] = useState(true);
-  const [isSyncing, setIsSyncing] = useState(false);
+  const [starting, setStarting] = useState(false);
+  const isSyncing = starting || sync.busy(studentId);
+  const [page, setPage] = useState(1);
+  const [pages, setPages] = useState(1);
+  const [total, setTotal] = useState(0);
   const [message, setMessage] = useState<{ text: string; type: 'success' | 'error' | 'info' } | null>(null);
 
-  const loadData = async () => {
-    setIsLoading(true);
-    try {
-      const isCustom = timeframe === 'custom';
-      const rangeParam = isCustom ? undefined : timeframe || undefined;
-      const fromParam = isCustom ? dateFrom || undefined : undefined;
-      const toParam = isCustom ? dateTo || undefined : undefined;
-
-      const [statsData, prsData] = await Promise.all([
-        api.getStudentStatistics(studentId, {
-          date_range: rangeParam,
-          date_from: fromParam,
-          date_to: toParam,
-          filter_by: filterBy,
-        }),
-        api.getPullRequests({
-          student_id: studentId,
-          status: statusFilter || undefined,
-          date_range: rangeParam,
-          date_from: fromParam,
-          date_to: toParam,
-          filter_by: filterBy,
-          limit: 100,
-        }),
-      ]);
-      setStats(statsData);
-      setPrs(prsData.items);
-    } catch (err: any) {
-      console.error('Failed to load student detail from local DB:', err);
-    } finally {
-      setIsLoading(false);
-    }
-  };
+  const filters = React.useMemo(() => ({
+    date_range: timeframe === 'custom' ? undefined : timeframe || undefined,
+    date_from: timeframe === 'custom' ? dateFrom || undefined : undefined,
+    date_to: timeframe === 'custom' ? dateTo || undefined : undefined,
+    filter_by: filterBy,
+  }), [timeframe, dateFrom, dateTo, filterBy]);
 
   useEffect(() => {
-    loadData();
-  }, [studentId, statusFilter, timeframe, filterBy, dateFrom, dateTo]);
+    let current = true;
+    api.getStudentStatistics(studentId, filters).then(data => {
+      if (current) setStats(data);
+    }).catch(() => {
+      if (current) setMessage({ type: 'error', text: 'Could not load student statistics.' });
+    });
+    return () => { current = false; };
+  }, [studentId, filters, sync.revision]);
+
+  useEffect(() => {
+    let current = true;
+    setIsLoading(true);
+    api.getPullRequests({ student_id: studentId, status: statusFilter || undefined, ...filters, page, limit: 50 })
+      .then(data => {
+        if (!current) return;
+        setPrs(data.items);
+        setPages(data.total_pages);
+        setTotal(data.total);
+      }).catch(() => {
+        if (!current) return;
+        setPrs([]);
+        setMessage({ type: 'error', text: 'Could not load pull requests.' });
+      }).finally(() => { if (current) setIsLoading(false); });
+    return () => { current = false; };
+  }, [studentId, statusFilter, filters, page, sync.revision]);
 
   const handleSync = async () => {
-    setIsSyncing(true);
+    setStarting(true);
     setMessage(null);
     try {
-      const res = await api.syncStudent(studentId, false, false);
-      const newCount = res.details?.new_prs ?? 0;
-      const updatedCount = res.details?.updated_prs ?? 0;
-      const discovered = res.details?.discovered ?? 0;
-      setMessage({
-        text: `Sync completed: ${discovered} scanned, ${newCount} new saved, ${updatedCount} updated in database.`,
-        type: 'success',
-      });
-      await loadData();
-    } catch (err: any) {
-      setMessage({
-        text: `Sync failed: ${err.message || 'Unknown error contacting GitHub'}`,
-        type: 'error',
-      });
+      await sync.start(studentId);
     } finally {
-      setIsSyncing(false);
+      setStarting(false);
     }
   };
 
   const handleSelectTimeframe = (preset: string) => {
+    setPage(1);
     if (preset === 'custom') {
       setShowCustomPicker(true);
       setTimeframe('custom');
@@ -253,14 +243,14 @@ export const StudentDetailPage: React.FC<StudentDetailPageProps> = ({ studentId,
             <input
               type="date"
               value={dateFrom}
-              onChange={(e) => setDateFrom(e.target.value)}
+              onChange={(e) => { setPage(1); setDateFrom(e.target.value); }}
               className="px-2.5 py-1 text-xs bg-[#faf6ee] border border-[#ede6db] rounded-xl focus:outline-none focus:ring-1 focus:ring-[#0d3824] text-[#11241a]"
             />
             <span className="text-[#718076] text-xs font-medium">To:</span>
             <input
               type="date"
               value={dateTo}
-              onChange={(e) => setDateTo(e.target.value)}
+              onChange={(e) => { setPage(1); setDateTo(e.target.value); }}
               className="px-2.5 py-1 text-xs bg-[#faf6ee] border border-[#ede6db] rounded-xl focus:outline-none focus:ring-1 focus:ring-[#0d3824] text-[#11241a]"
             />
           </div>
@@ -405,7 +395,7 @@ export const StudentDetailPage: React.FC<StudentDetailPageProps> = ({ studentId,
           <div>
             <h3 className="font-semibold text-slate-900 text-sm flex items-center gap-2">
               <span>Pull Request History</span>
-              <span className="text-xs font-normal text-slate-400">({prs.length} shown)</span>
+              <span className="text-xs font-normal text-slate-400">({total} total)</span>
             </h3>
             <p className="text-xs text-slate-400">
               Calculated strictly from local database records
@@ -417,7 +407,7 @@ export const StudentDetailPage: React.FC<StudentDetailPageProps> = ({ studentId,
             {['', 'MERGED', 'OPEN', 'CLOSED_UNMERGED'].map((st) => (
               <button
                 key={st}
-                onClick={() => setStatusFilter(st)}
+                onClick={() => { setPage(1); setStatusFilter(st); }}
                 className={`px-3 py-1 rounded-lg transition-all ${statusFilter === st
                     ? 'bg-white text-slate-900 font-semibold shadow-xs'
                     : 'text-slate-500 hover:text-slate-900'
@@ -499,6 +489,13 @@ export const StudentDetailPage: React.FC<StudentDetailPageProps> = ({ studentId,
             </tbody>
           </table>
         </div>
+        {pages > 1 && (
+          <div className="flex items-center justify-end gap-4 p-4 text-sm">
+            <button disabled={isLoading || page === 1} onClick={() => setPage(page - 1)} className="disabled:opacity-40">Previous</button>
+            <span>Page {page} of {pages}</span>
+            <button disabled={isLoading || page >= pages} onClick={() => setPage(page + 1)} className="disabled:opacity-40">Next</button>
+          </div>
+        )}
       </div>
     </div>
   );

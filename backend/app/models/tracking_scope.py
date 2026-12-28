@@ -1,6 +1,5 @@
-import datetime
 from sqlalchemy import Column, Integer, String, Boolean, DateTime
-from app.database.session import Base
+from app.database.session import Base, utcnow
 
 
 class TrackingScope(Base):
@@ -12,7 +11,7 @@ class TrackingScope(Base):
     display_name = Column(String(255), nullable=True)
     url = Column(String(255), nullable=True)
     is_active = Column(Boolean, default=True, nullable=False, index=True)
-    created_at = Column(DateTime, default=lambda: datetime.datetime.now(datetime.timezone.utc), nullable=False)
+    created_at = Column(DateTime, default=utcnow, nullable=False)
 
     def __repr__(self) -> str:
         return f"<TrackingScope id={self.id} type={self.scope_type} value={self.scope_value} active={self.is_active}>"

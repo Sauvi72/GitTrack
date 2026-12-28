@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
 from app.database.session import get_db
+from app.services.dashboard_cache import cached_dashboard
 from app.services.analytics_service import AnalyticsService
 
 logger = logging.getLogger("opentrack.api.dashboard")
@@ -11,7 +12,9 @@ router = APIRouter(prefix="/dashboard", tags=["Dashboard"])
 
 
 @router.get("/summary")
+@cached_dashboard
 def get_dashboard_summary(
+    compact: bool = Query(False),
     date_range: Optional[str] = Query(None, description="7d, 30d, 90d, 1y, or all"),
     date_from: Optional[str] = Query(None),
     date_to: Optional[str] = Query(None),
@@ -20,6 +23,7 @@ def get_dashboard_summary(
     """Platform-wide summary metrics for students, PRs, merge percentage, and code changes."""
     analytics = AnalyticsService(db)
     return analytics.get_dashboard_summary(
+        compact=compact,
         date_range=date_range,
         date_from=date_from,
         date_to=date_to
@@ -27,6 +31,7 @@ def get_dashboard_summary(
 
 
 @router.get("/leaderboard")
+@cached_dashboard
 def get_leaderboard(
     limit: int = Query(10, ge=1, le=50),
     sort_by: str = Query("merged", description="'merged' or 'total'"),
@@ -47,8 +52,10 @@ def get_leaderboard(
 
 
 @router.get("/activity")
+@cached_dashboard
 def get_dashboard_activity(
-    days: Optional[int] = Query(None),
+    compact: bool = Query(False),
+    days: Optional[int] = Query(None, ge=1, le=3660),
     date_range: Optional[str] = Query(None, description="today, this_week, this_month, this_year, or all"),
     date_from: Optional[str] = Query(None),
     date_to: Optional[str] = Query(None),
@@ -69,7 +76,7 @@ def get_dashboard_activity(
             date_from=date_from,
             date_to=date_to
         ),
-        "top_organizations": analytics.get_top_organizations(
+        "top_organizations": [] if compact else analytics.get_top_organizations(
             limit=8,
             date_range=date_range,
             date_from=date_from,

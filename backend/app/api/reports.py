@@ -2,8 +2,9 @@ import csv
 import io
 import datetime
 from typing import Optional
-from fastapi import APIRouter, Depends, Query, Response
-from sqlalchemy.orm import Session
+from fastapi import APIRouter, Depends, Query
+from fastapi.responses import StreamingResponse
+from sqlalchemy.orm import Session, contains_eager
 from sqlalchemy import desc
 
 from app.database.session import get_db
@@ -25,7 +26,7 @@ def export_contributions_csv(
     """
     Generate and stream a CSV file containing real Pull Request contribution records.
     """
-    query = db.query(PullRequest).join(Student, PullRequest.student_id == Student.id)
+    query = db.query(PullRequest).join(Student, PullRequest.student_id == Student.id).options(contains_eager(PullRequest.student))
 
     if student_id:
         query = query.filter(PullRequest.student_id == student_id)
@@ -33,66 +34,72 @@ def export_contributions_csv(
         query = query.filter(PullRequest.status == status.upper())
 
     query = apply_date_filter(query, PullRequest.created_at_github, date_from, date_to)
-    prs = query.order_by(desc(PullRequest.created_at_github)).all()
+    prs = query.order_by(desc(PullRequest.created_at_github)).yield_per(500)
 
-    # Stream CSV
-    output = io.StringIO()
-    writer = csv.writer(output)
+    def chunks():
+        # Stream CSV
+        output = io.StringIO()
+        writer = csv.writer(output)
 
-    # Headers
-    writer.writerow([
-        "PR ID",
-        "Student Name",
-        "Student GitHub Username",
-        "Repository",
-        "Organization",
-        "PR Number",
-        "Title",
-        "Status",
-        "GitHub State",
-        "Draft",
-        "Created At (UTC)",
-        "Merged At (UTC)",
-        "Closed At (UTC)",
-        "Merged By",
-        "Commits",
-        "Additions",
-        "Deletions",
-        "Changed Files",
-        "PR URL"
-    ])
-
-    for pr in prs:
-        student_display = pr.student.display_name or pr.student.github_username if pr.student else "Unknown"
-        student_uname = pr.student.github_username if pr.student else pr.author_username
+        # Headers
         writer.writerow([
-            pr.github_id,
-            student_display,
-            student_uname,
-            pr.repository_full_name,
-            pr.organization_name or "",
-            pr.pr_number,
-            pr.title,
-            pr.status,
-            pr.state,
-            "Yes" if pr.is_draft else "No",
-            pr.created_at_github.isoformat() if pr.created_at_github else "",
-            pr.merged_at.isoformat() if pr.merged_at else "",
-            pr.closed_at.isoformat() if pr.closed_at else "",
-            pr.merged_by or "",
-            pr.commits,
-            pr.additions,
-            pr.deletions,
-            pr.changed_files,
-            pr.html_url
+            "PR ID",
+            "Student Name",
+            "Student GitHub Username",
+            "Repository",
+            "Organization",
+            "PR Number",
+            "Title",
+            "Status",
+            "GitHub State",
+            "Draft",
+            "Created At (UTC)",
+            "Merged At (UTC)",
+            "Closed At (UTC)",
+            "Merged By",
+            "Commits",
+            "Additions",
+            "Deletions",
+            "Changed Files",
+            "PR URL"
         ])
 
-    csv_data = output.getvalue()
+        for index, pr in enumerate(prs, start=1):
+            student_display = pr.student.display_name or pr.student.github_username if pr.student else "Unknown"
+            student_uname = pr.student.github_username if pr.student else pr.author_username
+            writer.writerow([
+                pr.github_id,
+                student_display,
+                student_uname,
+                pr.repository_full_name,
+                pr.organization_name or "",
+                pr.pr_number,
+                pr.title,
+                pr.status,
+                pr.state,
+                "Yes" if pr.is_draft else "No",
+                pr.created_at_github.isoformat() if pr.created_at_github else "",
+                pr.merged_at.isoformat() if pr.merged_at else "",
+                pr.closed_at.isoformat() if pr.closed_at else "",
+                pr.merged_by or "",
+                pr.commits,
+                pr.additions,
+                pr.deletions,
+                pr.changed_files,
+                pr.html_url
+            ])
+            if index % 500 == 0:
+                yield output.getvalue()
+                output.seek(0)
+                output.truncate()
+        if output.tell():
+            yield output.getvalue()
+
     timestamp_str = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d_%H%M%S")
     filename = f"opentrack_contributions_{timestamp_str}.csv"
 
-    return Response(
-        content=csv_data,
+    return StreamingResponse(
+        content=chunks(),
         media_type="text/csv",
         headers={
             "Content-Disposition": f"attachment; filename={filename}",
@@ -111,7 +118,7 @@ def get_reports_summary(
     from app.services.analytics_service import AnalyticsService
     analytics = AnalyticsService(db)
     summary = analytics.get_dashboard_summary(date_from=date_from, date_to=date_to)
-    leaderboard = analytics.get_leaderboard(limit=50, sort_by="merged")
+    leaderboard = analytics.get_leaderboard(limit=50, sort_by="merged", date_from=date_from, date_to=date_to)
     return {
         "summary": summary,
         "students": leaderboard,

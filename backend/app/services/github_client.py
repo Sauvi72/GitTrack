@@ -1,3 +1,4 @@
+from functools import lru_cache
 import time
 import logging
 from typing import Optional, Dict, Any, List
@@ -7,12 +8,27 @@ from app.core.config import settings
 logger = logging.getLogger("opentrack.github")
 
 
+@lru_cache(maxsize=1)
+def _http_client():
+    # HTTPX pools connections across worker requests. Auth is passed per request.
+    return httpx.Client(timeout=30.0, limits=httpx.Limits(max_connections=8, max_keepalive_connections=4))
+
+
 class GitHubApiError(Exception):
     """Base exception for GitHub API errors."""
     def __init__(self, message: str, status_code: Optional[int] = None, response_data: Optional[Dict[str, Any]] = None):
         super().__init__(message)
         self.status_code = status_code
         self.response_data = response_data or {}
+
+
+class GitHubAuthenticationError(GitHubApiError):
+    """The shared sync credential failed, independently of the teacher's session."""
+    code = "github_auth_failed"
+    detail = "GitHub rejected the sync token. Ask the administrator to update it and retry."
+
+    def __init__(self):
+        super().__init__(self.detail, status_code=401)
 
 
 class GitHubUserNotFoundError(GitHubApiError):
@@ -31,7 +47,9 @@ class GitHubClient:
     """Client for interacting with the GitHub REST API v3 with retries and rate limit handling."""
 
     def __init__(self, token: Optional[str] = None, base_url: Optional[str] = None):
-        self.token = token if token is not None else settings.GITHUB_TOKEN
+        self.token = (token if token is not None else settings.GITHUB_TOKEN).strip()
+        if self.token.lower().startswith(("bearer ", "token ")):
+            self.token = self.token.split(maxsplit=1)[1]
         self.base_url = (base_url or settings.GITHUB_API_BASE_URL).rstrip("/")
         self.max_retries = settings.GITHUB_MAX_RETRIES
         self.retry_backoff = settings.GITHUB_RETRY_BACKOFF
@@ -43,6 +61,9 @@ class GitHubClient:
             "User-Agent": "OpenTrack-Student-Tracker/1.0",
         }
         if self.token:
+            if not self.token.isascii() or not self.token.isprintable() or " " in self.token:
+                # Avoid including a malformed Authorization header in HTTPX errors.
+                raise GitHubAuthenticationError()
             headers["Authorization"] = f"Bearer {self.token}"
         return headers
 
@@ -53,49 +74,43 @@ class GitHubClient:
 
         for attempt in range(1, self.max_retries + 1):
             try:
-                with httpx.Client(timeout=30.0) as client:
-                    response = client.request(method, url, headers=headers, params=params)
+                response = _http_client().request(method, url, headers=headers, params=params)
+                # Check rate limits in headers
+                rate_limit_remaining = response.headers.get("x-ratelimit-remaining")
+                rate_limit_reset = response.headers.get("x-ratelimit-reset")
+                if response.status_code == 401:
+                    raise GitHubAuthenticationError()
+                if response.status_code == 404:
+                    raise GitHubUserNotFoundError(f"Resource not found on GitHub: {path}", status_code=404)
+                if response.status_code in (403, 429):
+                    # Detect rate limit or secondary rate limit
+                    msg = response.text
+                    reset_ts = int(rate_limit_reset) if rate_limit_reset and rate_limit_reset.isdigit() else None
 
-                    # Check rate limits in headers
-                    rate_limit_remaining = response.headers.get("x-ratelimit-remaining")
-                    rate_limit_reset = response.headers.get("x-ratelimit-reset")
+                    if rate_limit_remaining == "0" or "rate limit" in msg.lower():
+                        logger.warning("GitHub rate limit reached: %s. Reset at: %s", msg, reset_ts)
+                        raise GitHubRateLimitError(
+                            f"GitHub rate limit exceeded. Reset timestamp: {reset_ts}",
+                            reset_time=reset_ts
+                        )
 
-                    if response.status_code == 404:
-                        raise GitHubUserNotFoundError(f"Resource not found on GitHub: {path}", status_code=404)
-
-                    if response.status_code in (403, 429):
-                        # Detect rate limit or secondary rate limit
-                        msg = response.text
-                        reset_ts = int(rate_limit_reset) if rate_limit_reset and rate_limit_reset.isdigit() else None
-                        
-                        if rate_limit_remaining == "0" or "rate limit" in msg.lower():
-                            logger.warning("GitHub rate limit reached: %s. Reset at: %s", msg, reset_ts)
-                            raise GitHubRateLimitError(
-                                f"GitHub rate limit exceeded. Reset timestamp: {reset_ts}",
-                                reset_time=reset_ts
-                            )
-                        
-                        # If secondary rate limit or abuse detection, wait and retry
-                        if attempt < self.max_retries:
-                            logger.warning("GitHub returned %d: retrying attempt %d after %.2fs", response.status_code, attempt, backoff)
-                            time.sleep(backoff)
-                            backoff *= 2
-                            continue
-                        raise GitHubApiError(f"GitHub API error {response.status_code}: {msg}", status_code=response.status_code)
-
-                    if response.status_code >= 500:
-                        if attempt < self.max_retries:
-                            logger.warning("GitHub 5xx server error, retrying attempt %d after %.2fs", attempt, backoff)
-                            time.sleep(backoff)
-                            backoff *= 2
-                            continue
-                        raise GitHubApiError(f"GitHub server error {response.status_code}: {response.text}", status_code=response.status_code)
-
-                    if not response.is_success:
-                        raise GitHubApiError(f"GitHub API error {response.status_code}: {response.text}", status_code=response.status_code)
-
-                    return response.json()
-
+                    # If secondary rate limit or abuse detection, wait and retry
+                    if attempt < self.max_retries:
+                        logger.warning("GitHub returned %d: retrying attempt %d after %.2fs", response.status_code, attempt, backoff)
+                        time.sleep(backoff)
+                        backoff *= 2
+                        continue
+                    raise GitHubApiError(f"GitHub API error {response.status_code}: {msg}", status_code=response.status_code)
+                if response.status_code >= 500:
+                    if attempt < self.max_retries:
+                        logger.warning("GitHub 5xx server error, retrying attempt %d after %.2fs", attempt, backoff)
+                        time.sleep(backoff)
+                        backoff *= 2
+                        continue
+                    raise GitHubApiError(f"GitHub server error {response.status_code}: {response.text}", status_code=response.status_code)
+                if not response.is_success:
+                    raise GitHubApiError(f"GitHub API error {response.status_code}: {response.text}", status_code=response.status_code)
+                return response.json()
             except (httpx.ConnectError, httpx.TimeoutException) as exc:
                 if attempt < self.max_retries:
                     logger.warning("Network error on GitHub request: %s. Retrying attempt %d...", exc, attempt)

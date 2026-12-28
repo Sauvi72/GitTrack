@@ -65,6 +65,7 @@ def list_pull_requests(
     else:
         query = query.order_by(desc(sort_col))
 
+    query = query.order_by(PullRequest.id.desc())
     offset = (page - 1) * limit
     items = query.offset(offset).limit(limit).all()
 
@@ -109,6 +110,7 @@ def get_student_pull_requests(
         date_range=date_range,
         filter_by=filter_by,
         tz=tz,
+        sort_by="created", order="desc",
         page=page,
         limit=limit,
         db=db
@@ -126,12 +128,7 @@ def get_student_statistics(
     db: Session = Depends(get_db)
 ):
     """Retrieve comprehensive statistics and breakdowns for a specific student from the local database."""
-    student = db.query(Student).filter(Student.id == student_id).first()
-    if not student:
-        raise HTTPException(status_code=404, detail="Student not found.")
-
-    analytics = AnalyticsService(db)
-    return analytics.get_student_statistics(
+    result = AnalyticsService(db).get_student_statistics(
         student_id=student_id,
         date_range=date_range,
         date_from=date_from,
@@ -139,3 +136,6 @@ def get_student_statistics(
         filter_by=filter_by,
         tz=tz
     )
+    if not result:
+        raise HTTPException(status_code=404, detail="Student not found.")
+    return result

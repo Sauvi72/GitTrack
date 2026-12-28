@@ -1,0 +1,117 @@
+.gt-launcher {
+  position: fixed;
+  z-index: 30;
+  bottom: max(1rem, env(safe-area-inset-bottom));
+  right: max(1.35rem, env(safe-area-inset-right));
+  border-radius: 45%;
+  outline-offset: 4px;
+  -webkit-tap-highlight-color: transparent;
+}
+.gt-robot {
+  display: block;
+  position: relative;
+  width: 1em;
+  height: 1.12em;
+  font-size: 76px;
+  perspective: 4em;
+  isolation: isolate;
+}
+.gt-robot span, .gt-robot span::before, .gt-robot span::after { position: absolute; }
+.gt-shadow {
+  inset: 89% 9% 0;
+  background: radial-gradient(ellipse, #002d20a3, #0a493731 46%, transparent 70%);
+}
+.gt-hover {
+  inset: 0;
+  transform-style: preserve-3d;
+  filter: drop-shadow(0 .04em .04em #07372437);
+}
+.gt-body {
+  inset: 55% 27% 13%;
+  background: radial-gradient(ellipse at 48% 50%, #fffef3 14%, #d8eee5 50%, #6d9f8c 80%);
+  border-radius: 35% 35% 50% 50% / 38% 38% 75% 75%;
+  box-shadow: inset 0 .06em .05em #05372ac2, inset 0 -.018em .022em #2c665b85;
+  display: grid;
+  place-items: end center;
+  padding-bottom: .035em;
+}
+.gt-body svg { color: #007457; width: .165em; height: .165em; }
+.gt-body::before, .gt-body::after {
+  content: "";
+  width: 34%; height: 74%; top: 13%;
+  background: radial-gradient(ellipse at 35% 44%, #81ffdc, #0aa57b 48%, #005642 80%);
+  border-radius: 55% 55% 52% 52%;
+}
+.gt-body::before { left: -38%; transform: rotate(28deg); }
+.gt-body::after { right: -38%; transform: rotate(-28deg); }
+.gt-head {
+  inset: 12% 8% 36%;
+  border-radius: 47% 47% 42% 42% / 48% 48% 45% 45%;
+  background: radial-gradient(ellipse at 39% 12%, #fffef8 15%, #e8fff6 46%, #acd7c9 72%, #568e79 95%);
+  box-shadow: inset .018em .026em .025em white, inset -.018em -.028em .04em #377a66a6,
+              0 .034em .035em #072a20a8, 0 0 0 .009em #5688789e;
+  transform: rotateY(-12deg) rotateZ(-6deg);
+  transform-style: preserve-3d;
+  transition: transform .4s ease;
+}
+.gt-launcher:hover .gt-head, .gt-launcher:focus-visible .gt-head { transform: rotateY(6deg) rotateZ(6deg) translateZ(.22em); }
+.gt-head::before, .gt-head::after {
+  content: "";
+  width: 16%; height: 49%; top: 30%;
+  border-radius: 50%;
+  background: radial-gradient(ellipse at 47% 39%, #9dffe0, #10b688 40%, #006448 78%);
+  transform: translateZ(-.08em);
+}
+.gt-head::before { left: -8%; }
+.gt-head::after { right: -8%; }
+.gt-antenna {
+  background: #197860;
+  left: 53%; width: 5%; height: 21%; bottom: 98%;
+  transform: rotate(14deg) translateZ(-.04em);
+}
+.gt-antenna::after {
+  content: ""; top: -.04em; left: -.045em;
+  width: .13em; height: .13em;
+  border-radius: 100%;
+  background: radial-gradient(circle at 34% 27%, #fffed8 5%, #ffd16d 28%, #ed971f 65%, #9d5516);
+  box-shadow: 0 0 .06em #ffca6585;
+}
+.gt-visor {
+  inset: 16% 11% 12% 10%;
+  transform: translateZ(.032em);
+  border-radius: 46% 46% 42% 42% / 52% 52% 48% 48%;
+  background: radial-gradient(ellipse at 25% 0%, #568b80, transparent 45%),
+              linear-gradient(169deg, #163a3a, #041e21 55%, #0a423c);
+  box-shadow: inset 0 .025em .03em #021919, 0 .015em .02em white;
+}
+.gt-eyes { inset: 29% 24% 35%; }
+.gt-eyes::before, .gt-eyes::after {
+  content: ""; top: 0; width: 22%; height: 100%;
+  background: linear-gradient(white, #6cffe1 62%);
+  border-radius: 50px;
+  box-shadow: 0 0 .07em #31ffc4ad;
+}
+.gt-eyes::before { left: 0; }
+.gt-eyes::after { right: 0; }
+.gt-smile {
+  inset: 58% 41% 19%;
+  border: .022em solid #87fcdc;
+  border-top: 0;
+  border-radius: 0 0 1em 1em;
+}
+@media (max-width: 600px) {
+  .gt-launcher { right: .85rem; }
+  .gt-launcher .gt-robot { font-size: 62px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .gt-hover { animation: gt-float 3.8s ease-in-out infinite; }
+  .gt-eyes { animation: gt-blink 5.6s ease-in-out infinite; }
+  .gt-shadow { animation: gt-ground 3.8s ease-in-out infinite; }
+}
+@media (prefers-reduced-motion: reduce) { .gt-head { transition: none; } }
+@keyframes gt-float {
+  0%,100% { transform: translateY(0) rotateZ(-2deg); }
+  50% { transform: translateY(-.085em) rotateZ(3deg); }
+}
+@keyframes gt-blink { 0%,41%,45%,100% { transform: scaleY(1); } 43% { transform: scaleY(.08); } }
+@keyframes gt-ground { 50% { opacity: .52; transform: scale(.72); } }

@@ -30,6 +30,7 @@ class StudentResponse(BaseModel):
     created_at: datetime
     updated_at: datetime
     last_synced_at: Optional[datetime]
+    sync_job_id: Optional[int] = None
 
     # Computed metrics
     total_prs: int = 0

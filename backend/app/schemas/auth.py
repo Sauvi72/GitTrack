@@ -8,12 +8,6 @@ class LoginRequest(BaseModel):
     password: str = Field(..., min_length=6)
 
 
-class TokenResponse(BaseModel):
-    access_token: str
-    token_type: str = "bearer"
-    expires_in: int
-
-
 class TeacherResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -22,6 +16,13 @@ class TeacherResponse(BaseModel):
     full_name: str
     is_active: bool
     created_at: datetime
+
+
+class TokenResponse(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    expires_in: int
+    teacher: TeacherResponse
 
 
 class TeacherUpdateRequest(BaseModel):

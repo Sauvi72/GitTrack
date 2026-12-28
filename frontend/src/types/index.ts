@@ -7,6 +7,7 @@ export interface Teacher {
 }
 
 export interface Student {
+  sync_job_id?: number | null;
   id: number;
   github_username: string;
   github_user_id: number | null;
@@ -91,13 +92,16 @@ export interface SyncLog {
   is_complete: boolean;
 }
 
-export interface DashboardSummary {
+export interface DashboardCards {
   total_students: number;
   total_prs: number;
   merged_prs: number;
   open_prs: number;
   closed_unmerged_prs: number;
   merge_percentage: number;
+}
+
+export interface DashboardSummary extends DashboardCards {
   prs_today: number;
   merged_today: number;
   open_today: number;

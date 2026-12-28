@@ -1,9 +1,8 @@
-import datetime
 from sqlalchemy import (
-    Column, Integer, String, Text, DateTime, ForeignKey, Index, UniqueConstraint
+    Column, Integer, String, Text, DateTime, ForeignKey, Index
 )
 from sqlalchemy.orm import relationship
-from app.database.session import Base
+from app.database.session import Base, utcnow
 
 
 class SyncJob(Base):
@@ -32,14 +31,12 @@ class SyncJob(Base):
     last_error = Column(Text, nullable=True)
 
     # Scheduling
-    available_at = Column(DateTime, nullable=False,
-                          default=lambda: datetime.datetime.now(datetime.timezone.utc))
+    available_at = Column(DateTime, nullable=False, default=utcnow)
     locked_until = Column(DateTime, nullable=True)   # lease expiry; NULL = not claimed
     locked_by = Column(String(100), nullable=True)   # runner identity (e.g. "gha-run-12345")
 
     # Timestamps
-    created_at = Column(DateTime, nullable=False,
-                        default=lambda: datetime.datetime.now(datetime.timezone.utc))
+    created_at = Column(DateTime, nullable=False, default=utcnow)
     completed_at = Column(DateTime, nullable=True)
 
     # Relationships

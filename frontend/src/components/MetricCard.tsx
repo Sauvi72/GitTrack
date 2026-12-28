@@ -2,6 +2,7 @@ import React from 'react';
 
 interface MetricCardProps {
   title: string;
+  loading?: boolean;
   value: string | number;
   subtitle?: string;
   icon: React.ReactNode;
@@ -11,6 +12,7 @@ interface MetricCardProps {
 
 export const MetricCard: React.FC<MetricCardProps> = ({
   title,
+  loading = false,
   value,
   subtitle,
   icon,
@@ -33,7 +35,11 @@ export const MetricCard: React.FC<MetricCardProps> = ({
         <span className="text-xs font-bold text-[#516358] uppercase tracking-wider block leading-tight">
           {title}
         </span>
-        <div className="text-2xl font-extrabold text-[#11241a] tracking-tight">{value}</div>
+        <div className="text-2xl font-extrabold text-[#11241a] tracking-tight" aria-busy={loading}>
+          {loading ? (
+            <span aria-hidden className="inline-block h-5 w-16 rounded-md bg-[#edf0ea] align-middle motion-safe:animate-pulse" />
+          ) : value}
+        </div>
         {subtitle && (
           <div className="text-xs text-[#516358] font-medium leading-tight">{subtitle}</div>
         )}

@@ -1,28 +1,40 @@
 import React, { useState } from 'react';
 import { CircleDot, Lock, Mail, AlertCircle, Loader2, Eye, EyeOff } from 'lucide-react';
-import { api } from '../services/api';
+import { api, ApiError, SLOW_START_MESSAGE } from '../services/api';
+
+import type { Teacher } from '../types';
 
 interface LoginPageProps {
-  onLoginSuccess: () => void;
+  onLoginStart: () => void;
+  onLoginSuccess: (teacher?: Teacher) => void;
 }
 
-export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
+export const LoginPage: React.FC<LoginPageProps> = ({ onLoginStart, onLoginSuccess }) => {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const [slow, setSlow] = useState(false);
+  React.useEffect(() => {
+    if (!isLoading) return;
+    const timer = window.setTimeout(() => setSlow(true), 4000);
+    return () => window.clearTimeout(timer);
+  }, [isLoading]);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    onLoginStart();
+    setSlow(false);
     setIsLoading(true);
     setError(null);
 
     try {
-      await api.login(email.trim(), password);
-      onLoginSuccess();
+      const result = await api.login(email.trim(), password);
+      onLoginSuccess(result.teacher);
     } catch (err: any) {
-      setError(err.message || 'Login failed. Check your credentials.');
+      setError(err instanceof ApiError ? err.message : 'Couldn’t reach the server. Please try again.');
     } finally {
       setIsLoading(false);
     }
@@ -41,12 +53,13 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
         </div>
 
         {error && (
-          <div className="p-3 bg-rose-50 border border-rose-200 text-rose-700 text-xs rounded-xl flex items-center gap-2">
+          <div role="alert" className="p-3 bg-rose-50 border border-rose-200 text-rose-700 text-xs rounded-xl flex items-center gap-2">
             <AlertCircle className="w-4 h-4 shrink-0" />
             <span>{error}</span>
           </div>
         )}
 
+        {isLoading && slow && <p role="status" className="text-sm text-emerald-800">{SLOW_START_MESSAGE}</p>}
         <form onSubmit={handleSubmit} className="space-y-4 text-xs">
           <div>
             <label className="block font-semibold text-slate-700 uppercase tracking-wider mb-1.5">
@@ -98,7 +111,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
             className="w-full py-3 bg-emerald-600 hover:bg-emerald-700 text-white font-medium text-xs rounded-xl shadow-sm transition-colors flex items-center justify-center gap-2 disabled:opacity-50"
           >
             {isLoading && <Loader2 className="w-4 h-4 animate-spin" />}
-            {isLoading ? 'Signing In...' : 'Enter Dashboard'}
+            {isLoading ? 'Signing In...' : error ? 'Try again' : 'Enter Dashboard'}
           </button>
         </form>
       </div>

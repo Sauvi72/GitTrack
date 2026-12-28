@@ -10,14 +10,17 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../services/api';
+import type { SyncJobs } from '../services/useSyncJobs';
 import { Student } from '../types';
 import { AddStudentModal } from '../components/AddStudentModal';
 
 interface StudentsPageProps {
+  sync: SyncJobs;
+  active: boolean;
   onSelectStudent: (id: number) => void;
 }
 
-export const StudentsPage: React.FC<StudentsPageProps> = ({ onSelectStudent }) => {
+export const StudentsPage: React.FC<StudentsPageProps> = ({ onSelectStudent, sync, active }) => {
   const [students, setStudents] = useState<Student[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [page, setPage] = useState(1);
@@ -30,7 +33,7 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({ onSelectStudent }) =
   const [syncingMap, setSyncingMap] = useState<Record<number, boolean>>({});
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
-  const isInitialMount = useRef(true);
+  const lastQuery = useRef(searchQuery);
   const abortControllerRef = useRef<AbortController | null>(null);
   const allStudentsRef = useRef<Student[] | null>(null);
   const unfilteredTotalRef = useRef<number>(0);
@@ -86,7 +89,7 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({ onSelectStudent }) =
       setPage(data.page);
     } catch (err: any) {
       if (err?.name === 'AbortError') return;
-      console.error('Failed to fetch students:', err);
+      setStatusMessage('Could not load students. Please try again.');
     } finally {
       if (!controller.signal.aborted) {
         setIsLoading(false);
@@ -95,20 +98,17 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({ onSelectStudent }) =
     }
   };
 
-  // Immediate initial load on mount (hits prefetched cache when available)
   useEffect(() => {
-    fetchStudents(1, limit, '', true);
-    return () => {
-      abortControllerRef.current?.abort();
-    };
-  }, []);
+    if (!active) return;
+    allStudentsRef.current = null;
+    fetchStudents(page, limit, searchQuery, isLoading);
+    return () => abortControllerRef.current?.abort();
+  }, [active, sync.revision]);
 
   // Instant client-side search when all students fit on 1 page; 200ms debounced server search for 50+ students
   useEffect(() => {
-    if (isInitialMount.current) {
-      isInitialMount.current = false;
-      return;
-    }
+    if (!active || lastQuery.current === searchQuery) return;
+    lastQuery.current = searchQuery;
 
     if (allStudentsRef.current !== null && unfilteredTotalRef.current <= limit) {
       const filtered = filterLocally(allStudentsRef.current, searchQuery);
@@ -126,54 +126,16 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({ onSelectStudent }) =
     }, delay);
 
     return () => clearTimeout(timer);
-  }, [searchQuery]);
-
-  // Only poll sync status while a student is actively syncing
-  const hasActiveSync = Object.values(syncingMap).some(Boolean);
-  useEffect(() => {
-    if (!hasActiveSync) return;
-
-    let isMounted = true;
-    const checkSyncStatus = async () => {
-      try {
-        const status = await api.getSyncStatus();
-        if (!isMounted) return;
-        const activeIds: number[] = status.active_students_syncing || [];
-        if (activeIds.length > 0) {
-          const newMap: Record<number, boolean> = {};
-          activeIds.forEach((id) => {
-            newMap[id] = true;
-          });
-          setSyncingMap(newMap);
-        } else {
-          setSyncingMap({});
-          fetchStudents(page, limit, searchQuery, false);
-        }
-      } catch (err) {
-        // Polling error silently ignored
-      }
-    };
-
-    const interval = setInterval(checkSyncStatus, 2500);
-    return () => {
-      isMounted = false;
-      clearInterval(interval);
-    };
-  }, [hasActiveSync]);
+  }, [searchQuery, active]);
 
   const handleSyncStudent = async (e: React.MouseEvent, studentId: number) => {
     e.stopPropagation();
-    setSyncingMap((prev) => ({ ...prev, [studentId]: true }));
+    setSyncingMap(prev => ({ ...prev, [studentId]: true }));
     setStatusMessage(null);
-
     try {
-      const res = await api.syncStudent(studentId, false);
-      setStatusMessage(`Sync complete: ${res.details?.new_prs ?? 0} new PRs, ${res.details?.updated_prs ?? 0} updated.`);
-      await fetchStudents();
-    } catch (err: any) {
-      setStatusMessage(`Sync failed: ${err.message}`);
+      await sync.start(studentId);
     } finally {
-      setSyncingMap((prev) => ({ ...prev, [studentId]: false }));
+      setSyncingMap(prev => ({ ...prev, [studentId]: false }));
     }
   };
 
@@ -190,7 +152,8 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({ onSelectStudent }) =
     try {
       await api.deleteStudent(studentId, true);
       setStatusMessage(`Student "${studentName}" was permanently deleted.`);
-      fetchStudents();
+      if (students.length === 1 && page > 1) setPage(page - 1);
+      sync.refresh();
     } catch (err: any) {
       alert(`Failed to delete student: ${err.message}`);
     }
@@ -286,7 +249,7 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({ onSelectStudent }) =
                 </tr>
               ) : (
                 students.map((student) => {
-                  const isSyncing = syncingMap[student.id] || false;
+                  const isSyncing = syncingMap[student.id] || sync.busy(student.id);
                   return (
                     <tr
                       key={student.id}
@@ -497,9 +460,11 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({ onSelectStudent }) =
         isOpen={isAddModalOpen}
         onClose={() => setIsAddModalOpen(false)}
         onStudentAdded={(newStudent) => {
-          allStudentsRef.current = null;
-          setStudents((prev) => [newStudent, ...prev.filter((s) => s.id !== newStudent.id)].slice(0, limit));
-          setTotal((t) => t + 1);
+          setPage(1);
+          lastQuery.current = '';
+          setSearchQuery('');
+          if (newStudent.sync_job_id) sync.track(newStudent.id, newStudent.sync_job_id);
+          sync.refresh();
         }}
       />
     </div>

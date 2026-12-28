@@ -1,8 +1,8 @@
 # OpenTrack — GitHub Student Contribution Tracker
 
-**OpenTrack** is a production-grade web application designed for teachers, professors, and open-source mentors to monitor student pull requests (PRs) across GitHub.
+**OpenTrack** is a web application designed for teachers, professors, and open-source mentors to monitor student pull requests (PRs) across GitHub.
 
-It provides continuous tracking of open-source contributions, outcome classifications (Merged vs. Open vs. Closed Unmerged), real-time analytics, and CSV reporting across both global public GitHub activity and targeted classroom/course scopes.
+It provides continuous tracking of open-source contributions, outcome classifications (Merged vs. Open vs. Closed Unmerged), analytics from the most recent synchronization, and CSV reporting across both global public GitHub activity and targeted classroom/course scopes.
 
 ---
 
@@ -26,7 +26,7 @@ FastAPI Backend (Python 3)
   └── Analytics & Reporting Engine (Real database aggregation, CSV export)
        │
        ▼  (SQLAlchemy 2.x + Alembic Migrations)
-SQLite Database (PostgreSQL-compatible schema)
+PostgreSQL (SQLite for development)
 ```
 
 ### Key Technical Characteristics:
@@ -52,7 +52,7 @@ SQLite Database (PostgreSQL-compatible schema)
 
 - **Backend**: Python 3.10+, FastAPI, SQLAlchemy 2.0, Pydantic v2, Alembic, HTTPX, Pytest, PyJWT, Pwdlib (Argon2).
 - **Frontend**: React 18, TypeScript, Vite, Tailwind CSS, Recharts, Lucide React, Vitest, React Testing Library.
-- **Database**: SQLite for development (fully compatible with PostgreSQL for production via SQLAlchemy dialect abstraction).
+- **Database**: PostgreSQL in production and SQLite for local development.
 
 ---
 
@@ -138,18 +138,18 @@ Frontend will be live at `http://localhost:5173`.
 
 ## 5. Teacher Authentication & Initial Access
 
-On initial startup, OpenTrack seeds a default teacher administrator:
+For local development, the default teacher account is created at first startup.
 - **Email**: `teacher@opentrack.edu`
 - **Password**: `OpenTrack2026!`
 
-*(You can change these in `.env` before initial startup or modify them via the user management API).*
+Set `INITIAL_TEACHER_EMAIL` and `INITIAL_TEACHER_PASSWORD` before first startup. Updating the environment later does not change an existing account’s password.
 
 ---
 
 ## 6. Running Tests
 
 ### Backend Tests
-Execute the full Pytest test suite (20 automated tests covering unit logic, rate limit handling, idempotency, models, and end-to-end flows):
+The backend tests cover authentication, query counts, date filters, sync recovery and teacher workflows.
 ```bash
 cd backend
 source .venv/bin/activate
@@ -210,22 +210,46 @@ npm run build
 
 ---
 
-## 9. Free-Tier Scalable Architecture (500–1,000 Students)
+## 9. Deployment and dashboard performance
 
-OpenTrack runs on a 100% free-tier stack:
-- **Frontend:** Vercel (Keep-alive tabs, server-side pagination at 50 rows/page, 300ms search debounce, 5-minute GET cache)
+- **Frontend:** Vercel (Keep-alive tabs, server-side pagination at 50 rows/page, 200ms search debounce, 30-second GET cache)
 - **Backend API:** Render Free Web Service (Stateless FastAPI — no continuous background sync loop)
 - **Database:** Neon Free PostgreSQL (Pooled connection, `sync_jobs` persistent queue, composite indexes)
 - **Background Sync:** GitHub Actions (`.github/workflows/student-sync.yml` running `scripts/sync_batch.py`)
 
+### Render setup and rollout
+
+Set `DATABASE_URL` on the Render web service and in GitHub Actions to the same PostgreSQL database. Production startup rejects the local SQLite fallback. Keep the API and database in nearby regions. Set a stable `SECRET_KEY`, a private initial teacher password, and the allowed frontend origin. Keep credentials out of Vite environment variables.
+
+Deploy the API before the frontend. On existing PostgreSQL databases created by the app, startup adds missing history indexes. For databases managed by Alembic, apply `alembic upgrade head` using the backend environment. The revision keeps completed sync history and allows repeat jobs. The scheduled worker expects the schema to exist.
+
+All student, dashboard, PR, report, scope and sync routes require teacher authentication. The frontend loads three independent dashboard sections for just the selected range. Compact summary and activity requests omit unused aggregates. Full API responses remain the default. The all-time timeline groups by local creation month. Merged counts describe PRs created in the period that have since merged.
+
+The API caches shared classroom dashboard results for 30 seconds per process, with up to 64 entries. Local student changes and sync completion invalidate it. The browser caches reads for another 30 seconds. External worker changes can therefore take up to about a minute to appear on a new read. An already-open view refreshes when revisited or after an interactive job finishes.
+
+### Ask GitTrack
+
+Sign in as a teacher and open the floating robot. The built-in quick questions run against the existing database without a Groq account. For custom questions, create a [Groq API key](https://console.groq.com/keys), set `GROQ_API_KEY` in the Render backend environment and redeploy the backend. For local development put the same variable in the ignored `backend/.env` and restart FastAPI. Keep the key out of Vite and source control. Deploy the updated frontend after the API. No assistant migration or GitHub workflow change is required.
+
+To verify the integration, try “Summarize the last 7 days” and then type “Which three students have the most open PRs this month?” The second answer should show Groq · GPT-OSS 120B. Try comparisons using exact GitHub usernames. Supported reports include totals, rankings, PR growth, inactivity, repository activity and sync times. Report periods filter by PR creation time. PR growth compares counts with the preceding equal interval. Check sync times before drawing conclusions from missing records.
+
+The teacher-only `POST /api/assistant` sends custom question text, one previous question for context and a profile-open flag to Groq. This includes any identifying information typed into those questions. Avoid sensitive details and review [Groq data controls](https://console.groq.com/docs/your-data) before enabling the integration. Groq selects an approved report using `openai/gpt-oss-120b` or explains a GitTrack concept. GitTrack queries the database and renders the results locally. It never executes generated SQL or sends student records, report results, or login credentials to the model. Chat history stays in memory for the current page and can be cleared from the chat header.
+
+Reports use the shared 30-second cache. Custom questions use at most one Groq request each, with two concurrent calls, ten calls per rolling minute and 100 per rolling day per backend process. These counters reset on restart. Provider quotas and token limits still apply. Check the [Groq limits page](https://console.groq.com/settings/limits) for your account. Quick questions remain available when the key is missing or the AI quota runs out.
+
 ### Required GitHub Repository Secrets
 Add these under **Settings → Secrets and variables → Actions**:
 - `DATABASE_URL` — Neon Pooled PostgreSQL connection string (same DB used by Render)
-- `GH_PAT` — GitHub Personal Access Token (`public_repo` / `read:user`)
+- `GH_PAT` — GitHub personal access token for the scheduled worker. For public activity, use a fine-grained token with public read access.
+
+### GitHub reports 401 Bad credentials
+For **Sync Now**, update `GITHUB_TOKEN` in the Render backend's Environment settings and select **Save and deploy**. Use the raw token value. After deployment, retry one student and check **Last Synced**. For a scheduled run, check the separate `GH_PAT` Actions secret. A rejected token stops that batch and releases unstarted jobs. Keep tokens out of frontend settings and logs.
 
 ### Scheduled & Manual Sync
 - **Scheduled:** Runs every 15 minutes (`7,22,37,52 * * * *` UTC) via `opentrack-sync` concurrency group (`cancel-in-progress: false`).
 - **Manual:** Trigger via **Actions → OpenTrack Student Sync → Run workflow** (configurable `batch_size` and `max_runtime_seconds`).
+- **Teacher requests** save the job before returning. The API tries to start up to two interactive jobs in the background. The scheduled worker handles overflow and recovers expired leases. Student creation still waits for GitHub username validation. The UI tracks the returned ID at `GET /api/sync-jobs/{job_id}`.
+- **Freshness** depends on GitHub access, job duration and runner availability. The workflow checks for students whose last successful sync is older than four hours. The default batch limit is 80 per run.
 - **Recovery:** Jobs use 15-minute leases (`locked_until`). Interrupted runs automatically release expired leases for the next execution.
 
 ---

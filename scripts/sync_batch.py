@@ -25,12 +25,13 @@ BACKEND_DIR = REPO_ROOT / "backend"
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker, Session
 
 from app.models import Student, SyncJob  # noqa: E402
-from app.services.github_client import GitHubClient, GitHubRateLimitError  # noqa: E402
-from app.services.sync_service import SyncService  # noqa: E402
+from app.services.github_client import GitHubAuthenticationError, GitHubClient, GitHubRateLimitError  # noqa: E402
+from app.services.sync_service import SyncService
+from app.services.sync_queue import enqueue_students  # noqa: E402
 
 logging.basicConfig(
     level=logging.INFO,
@@ -99,45 +100,7 @@ def reclaim_expired_leases(db: Session, now_utc: datetime.datetime) -> int:
 def enqueue_due_students(db: Session, interval_minutes: int, now_utc: datetime.datetime) -> int:
     """Enqueue active students that have never been synced or are past interval_minutes."""
     cutoff = now_utc - datetime.timedelta(minutes=interval_minutes)
-    due_students = (
-        db.query(Student)
-        .filter(
-            Student.is_active == True,
-            (Student.last_synced_at.is_(None)) | (Student.last_synced_at < cutoff),
-        )
-        .all()
-    )
-
-    enqueued = 0
-    for s in due_students:
-        jtype = "full_sync" if s.last_synced_at is None else "incremental_sync"
-        existing = (
-            db.query(SyncJob)
-            .filter(
-                SyncJob.student_id == s.id,
-                SyncJob.status.in_(["pending", "running"]),
-            )
-            .first()
-        )
-        if existing:
-            continue
-
-        priority = 2 if s.last_synced_at is None else 0
-        job = SyncJob(
-            student_id=s.id,
-            job_type=jtype,
-            priority=priority,
-            status="pending",
-            available_at=now_utc,
-            created_at=now_utc,
-        )
-        db.add(job)
-        enqueued += 1
-
-    if enqueued:
-        db.commit()
-        logger.info("Enqueued %d due student(s) into sync_jobs.", enqueued)
-    return enqueued
+    return enqueue_students(db, cutoff=cutoff)
 
 
 def claim_batch(
@@ -196,6 +159,7 @@ def run_batch(
         "enqueued": enqueued,
         "claimed": len(jobs),
         "completed": 0,
+        "partial": 0,
         "failed": 0,
         "deferred": 0,
         "rate_limited": False,
@@ -206,6 +170,8 @@ def run_batch(
         return summary
 
     service = SyncService(db=db, github_client=github_client)
+    claimed_ids = [job.id for job in jobs]
+    lease = jobs[0].locked_until
 
     for idx, job in enumerate(jobs):
         job_id = job.id
@@ -229,16 +195,33 @@ def run_batch(
         try:
             force_full = job.job_type == "full_sync"
             result = service.sync_student(job_student_id, force_full=force_full)
-            job.status = "completed" if result.get("status") in ("SUCCESS", "PARTIAL") else "failed"
+            job.status = {"SUCCESS": "completed", "PARTIAL": "partial"}.get(result.get("status"), "failed")
             job.completed_at = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
             job.locked_by = None
             job.locked_until = None
             job.last_error = result.get("error")
             db.commit()
-            if job.status == "completed":
+            if job.status == "partial":
+                summary["partial"] += 1
+            elif job.status == "completed":
                 summary["completed"] += 1
             else:
                 summary["failed"] += 1
+        except GitHubAuthenticationError as exc:
+            db.rollback()
+            owned = db.query(SyncJob).filter(
+                SyncJob.status == "running", SyncJob.locked_by == runner_id, SyncJob.locked_until == lease,
+            )
+            owned.filter(SyncJob.id == job_id).update(dict(
+                status="failed", last_error=exc.code, locked_by=None, locked_until=None,
+                completed_at=datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None),
+            ), synchronize_session=False)
+            # Unstarted jobs did not consume an attempt. Release them for the next run.
+            owned.filter(SyncJob.id.in_(claimed_ids[idx + 1:])).update(dict(
+                status="pending", attempts=SyncJob.attempts - 1, locked_by=None, locked_until=None,
+            ), synchronize_session=False)
+            db.commit()
+            raise
         except GitHubRateLimitError as rate_err:
             db.rollback()
             logger.warning("GitHub rate limit hit during job %d: %s", job_id, rate_err)
@@ -299,14 +282,7 @@ def main() -> int:
         engine_kwargs["pool_recycle"] = 300
 
     engine = create_engine(db_url, **engine_kwargs)
-    if not db_url.startswith("sqlite"):
-        with engine.begin() as conn:
-            conn.execute(text("ALTER TABLE sync_jobs DROP CONSTRAINT IF EXISTS uq_sync_job_student_type_status"))
-            conn.execute(text(
-                "CREATE UNIQUE INDEX IF NOT EXISTS uq_sync_job_active "
-                "ON sync_jobs (student_id, job_type) WHERE status IN ('pending', 'running')"
-            ))
-    SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine, future=True)
+    SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine, expire_on_commit=False)
 
     db = SessionLocal()
     try:
@@ -320,6 +296,9 @@ def main() -> int:
             runner_id=runner_id,
         )
         return 0
+    except GitHubAuthenticationError:
+        logger.error("GitHub rejected the sync token. Check GH_PAT in Actions or GITHUB_TOKEN locally.")
+        return 1
     finally:
         db.close()
 
