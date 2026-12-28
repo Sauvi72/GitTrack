@@ -1,6 +1,7 @@
 from functools import lru_cache
 import time
 import logging
+import re
 from typing import Optional, Dict, Any, List
 import httpx
 from app.core.config import settings
@@ -67,14 +68,14 @@ class GitHubClient:
             headers["Authorization"] = f"Bearer {self.token}"
         return headers
 
-    def _request(self, method: str, path: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    def _request(self, method: str, path: str, params: Optional[Dict[str, Any]] = None, *, timeout=30.0) -> Dict[str, Any]:
         url = f"{self.base_url}{path}" if path.startswith("/") else f"{self.base_url}/{path}"
         headers = self._get_headers()
         backoff = self.retry_backoff
 
         for attempt in range(1, self.max_retries + 1):
             try:
-                response = _http_client().request(method, url, headers=headers, params=params)
+                response = _http_client().request(method, url, headers=headers, params=params, timeout=timeout)
                 # Check rate limits in headers
                 rate_limit_remaining = response.headers.get("x-ratelimit-remaining")
                 rate_limit_reset = response.headers.get("x-ratelimit-reset")
@@ -120,6 +121,17 @@ class GitHubClient:
                 raise GitHubApiError(f"GitHub connection failed after {self.max_retries} attempts: {exc}")
 
         raise GitHubApiError("Maximum retry attempts reached.")
+
+    def repository_stars(self, full_name: str) -> Optional[int]:
+        """Only use public repos that match the requested owner and name."""
+        if not re.fullmatch(r"[a-zA-Z0-9-]+/[a-zA-Z0-9_.-]+", full_name) or full_name.split("/")[1] in (".", ".."):
+            return None
+        repo = self._request("GET", f"/repos/{full_name}", timeout=5.0)
+        stars = repo.get("stargazers_count")
+        if (repo.get("private") is False and repo.get("full_name", "").lower() == full_name.lower()
+                and type(stars) is int and stars >= 0):
+            return stars
+        return None
 
     def get_user(self, username: str) -> Dict[str, Any]:
         """Fetch user profile to validate GitHub username and obtain numeric ID."""

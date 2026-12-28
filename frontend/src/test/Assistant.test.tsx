@@ -68,15 +68,18 @@ it('shows a linked comparison with a transparent score and source rounds, withou
   const counts = { total: 3, merged: 1, open: 2, closed: 0 };
   const person = {
     ...counts, synced_at: '2026-12-28T08:00:00Z', owners: 1, repositories: 2,
-    external_merged: 1, external_closed: 0, merge_rate: 33.3, score: 4,
+    external_merged: 1, external_closed: 0, merge_rate: 33.3, score: 2.18,
+    points: { acceptance: 2, volume: 0.1, reach: 0.08 },
     examples: [{ repo: 'meshery/meshery', number: 17, title: 'Add a test', merged: true }],
   };
   const comparison = {
     students: [
       { ...person, name: 'Alex', username: 'alex', id: 5 },
-      { ...person, name: 'Sam', username: 'sam', id: 7, score: null, merge_rate: null, synced_at: null, total: 0, examples: [] },
+      { ...person, name: 'Sam', username: 'sam', id: 7, points: null, score: null, merge_rate: null, synced_at: null, total: 0, examples: [] },
     ],
-    owners: [{ name: 'meshery', activity: { 5: counts }, programs: {
+    owners: [{ name: 'meshery', program_years: 2, activity: { 5: { ...counts, credits: [
+      { repo: 'meshery/meshery', stars: 6000, credited: 1, points: 0.08 },
+    ] } }, programs: {
       gsoc: { '2026': 'meshery' }, lfx: { '2025 Term 2': '2025-term-2-june---august' },
     } }],
     owner_count: 1,
@@ -90,7 +93,12 @@ it('shows a linked comparison with a transparent score and source rounds, withou
   const input = await open();
   fireEvent.change(input, { target: { value: 'Alex vs Sam last 7 days' } });
   fireEvent.click(screen.getByRole('button', { name: 'Send question' }));
-  expect(await screen.findByRole('table', { name: 'Contribution comparison' })).toHaveTextContent('4.0 / 5');
+  expect(await screen.findByRole('table', { name: 'Contribution comparison' })).toHaveTextContent('2.18 / 5');
+  expect(screen.getByText('2 program years')).toBeInTheDocument();
+  fireEvent.click(screen.getByText('+0.08 reach'));
+  expect(screen.getByText('6,000 stars')).toBeVisible();
+  fireEvent.click(screen.getByText('How the score works'));
+  expect(screen.getByText(/2.00 acceptance/)).toBeVisible();
   expect(screen.getByRole('table', { name: 'PRs by external owner' })).toHaveTextContent('1 of 3');
   expect(screen.getByRole('table', { name: 'Program participation' })).toHaveTextContent('Outreachy');
   expect(screen.getByText('33.3%')).toBeInTheDocument();

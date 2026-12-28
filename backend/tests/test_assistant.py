@@ -94,7 +94,7 @@ def test_custom_comparison_only_sends_question_text(client, sample, monkeypatch,
     for private in ("fake-key", "gt-bot-2", "Private Name", "Sensitive title", "test_teacher@"):
         assert private not in json.dumps(calls)
     assert result.json()["source"] == "custom"
-    assert result.json()["comparison"]["students"][0]["score"] == 4
+    assert result.json()["comparison"]["students"][0]["score"] == 2.1
     assert len(result.json()["rows"]) == 2
     assert "2 created" in result.json()["rows"][0]["value"]
     assert "Invented" not in result.text
@@ -139,7 +139,8 @@ def test_comparison_matches_names_and_preserves_order_without_a_key(client, db_s
     assert a["id"] == sample[1].id and b["id"] == sample[0].id
     assert a["score"] is None and a["merge_rate"] is None
     assert (b["total"], b["merged"], b["open"], b["closed"], b["merge_rate"]) == (2, 1, 1, 0, 50)
-    assert b["score"] == 4 and b["owners"] == 1
+    assert b["score"] == 2.2 and b["owners"] == 1
+    assert b["points"] == {"acceptance": 2, "volume": 0.1, "reach": 0.1}
     assert [p["number"] for p in b["examples"]] == [1]
     assert report["owner_count"] == 1
     owner = report["owners"][0]
@@ -166,13 +167,68 @@ def test_comparison_excludes_personal_work_from_score_and_unverified_history(cli
 
 
 def test_comparison_scoring_and_archive():
-    from app.services.comparison import _outcome_score, _programs
-    assert _outcome_score(0, 0) is None
-    assert _outcome_score(2, 0) == 5
-    assert _outcome_score(2, 1) == 3.7
-    assert _outcome_score(0, 5) == 0
+    from app.services.comparison import _program_years, _programs, _reach_level
+    assert _program_years(_programs()["meshery"]) == 5
+    assert _program_years({"gsoc": {"2022": ""}, "lfx": {"2022 Term 1": "", "2022 Term 2": ""}}) == 1
+    assert [_reach_level(0, n) for n in (None, 99, 100, 500, 1000, 5000, 10000)] == [0, 0, 1, 2, 3, 4, 5]
+    assert _reach_level(2, 1000) == 3
+    assert _reach_level(5, 10000) == 5
     assert len(_programs()["apache"]["outreachy"]) == 2
     assert len(_programs()["sugarlabs"]["gsoc"]) == 5
+
+
+def test_established_project_merges_can_outweigh_higher_volume(client, db_session, sample):
+    # Two students with the same external acceptance and volume scoring rules.
+    db_session.query(PullRequest).filter(PullRequest.student_id.in_([s.id for s in sample])).delete()
+    for student, owner, merged, closed, opened in [
+        (sample[0], "SugarLabs", 21, 5, 5), (sample[1], "unlisted", 29, 2, 0)
+    ]:
+        for i, status in enumerate(["MERGED"] * merged + ["CLOSED_UNMERGED"] * closed + ["OPEN"] * opened):
+            uid = student.id * 1000 + i
+            db_session.add(PullRequest(
+                student_id=student.id, github_id=9000000 + uid, github_node_id=f"reach-{uid}",
+                repository_full_name=f"{owner}/demo", repository_name="demo", repository_owner=owner,
+                title="Test", pr_number=i+1, html_url="test", status=status, author_username=student.github_username,
+                state="open" if status == "OPEN" else "closed", created_at_github=utcnow(),
+            ))
+    db_session.commit()
+    report = client.post("/api/assistant", json={"question": "@gt-bot-0 vs @gt-bot-1"}).json()["comparison"]
+    a, b = report["students"]
+    assert a["score"] == 4.62 and b["score"] == 2.87
+    assert a["points"] == {"acceptance": 1.62, "volume": 1, "reach": 2}
+    assert b["points"]["reach"] == 0 and b["missing_stars"] == 1
+    sugar = next(owner for owner in report["owners"] if owner["name"] == "SugarLabs")
+    assert sugar["program_years"] == 5
+    assert sugar["activity"][str(a["id"])]["credits"][0]["credited"] == 20
+
+
+def test_stars_only_apply_to_merges_in_that_repository(client, db_session, sample):
+    from app.models import RepositoryStats
+    stats = RepositoryStats(full_name="org/popular", stars=5000, checked_at=utcnow())
+    db_session.add(stats)
+    pr = db_session.query(PullRequest).filter_by(student_id=sample[0].id, status="MERGED").one()
+    pr.repository_full_name = "Org/Popular"
+    db_session.commit()
+    report = client.post("/api/assistant", json={"question": "@gt-bot-0 vs @gt-bot-1"}).json()["comparison"]
+    db_session.delete(stats)
+    db_session.commit()
+    a = report["students"][0]
+    assert a["score"] == 1.18 and a["owners"] == 1 and a["repositories"] == 2
+    assert a["missing_stars"] == 0
+    activity = report["owners"][0]["activity"][str(a["id"])]
+    assert activity["total"] == 3
+    assert activity["credits"] == [{"repo": "org/popular", "stars": 5000, "credited": 1, "points": 0.08}]
+
+
+def test_highest_reach_merges_take_priority_even_when_other_repos_have_more_merges():
+    from app.services.comparison import _score
+    student = {"external_merged": 34, "external_closed": 2}
+    other, established = {"credits": []}, {"credits": []}
+    _score(student, [(1, "a/code", 29, 100, other), (5, "b/code", 5, None, established)])
+    assert established["credits"][0]["points"] == 0.5
+    assert other["credits"][0]["credited"] == 15
+    assert student["points"]["reach"] == 0.8
+    assert student["score"] == 3.69
 
 
 def test_short_first_name_comparison(client, db_session, sample):
