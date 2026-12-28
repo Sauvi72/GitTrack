@@ -123,7 +123,7 @@ export default function AssistantChat({ open, onClose, studentId, onSelect }: Ch
         {!turns.length && (
           <div className="mb-5">
             <h3 className="text-lg font-bold tracking-tight">Compare students</h3>
-            <p className="mt-1 text-sm leading-relaxed text-[#52685c]">Enter two names and a period, for example <span className="font-medium text-[#173e2b]">Alex vs Sam last 7 days</span>.</p>
+            <p className="mt-1 text-sm leading-relaxed text-[#52685c]">Try <strong>Alex vs Sam</strong> for all time, or add <strong>last 7 days</strong>.</p>
           </div>
         )}
         <div role="log" aria-label="Conversation" aria-live="polite" className="space-y-5 text-sm leading-relaxed">
@@ -135,6 +135,17 @@ export default function AssistantChat({ open, onClose, studentId, onSelect }: Ch
               ) : response ? (
                 <div>
                   <p className="whitespace-pre-line">{response.answer}</p>
+                  {response.choices && (
+                    <div className="mt-2 grid gap-1.5">
+                      {response.choices.map(choice => (
+                        <button key={choice.username} disabled={busy} onClick={() => void ask(choice.question)}
+                          className="flex flex-wrap justify-between gap-x-2 rounded-lg border border-[#dce6de] px-3 py-2 text-left hover:bg-[#edf8ef] disabled:opacity-60">
+                          <span className="font-medium">{choice.label}</span>
+                          <span className="text-[#09623d]">@{choice.username}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
                   {response.rows.length > 0 && (
                     <div className="mt-3 divide-y divide-[#e5ede5] rounded-2xl border border-[#dce6de] bg-white">
                       {response.rows.map((row, index) => (

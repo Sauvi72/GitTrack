@@ -27,12 +27,16 @@ class Plan(BaseModel):
 
 def shortcut(question: str) -> Plan | None:
     # Recognize direct comparisons without a model round trip, even when the quota is exhausted.
+    text = " ".join(question.split()).rstrip("?.!")
+    text = re.sub(r"\s+compare$", "", text, flags=re.I)
+    if re.match(r"compare\s+", text, re.I):
+        text = re.sub(r"\s+(?:and|with|to)\s+", " vs ", text, count=1, flags=re.I)
     match = re.fullmatch(
-        r"(?:compare\s+)?(@?[\w.-]+(?:\s+[\w.-]+){0,3}?)\s+(?:vs\.?|versus)\s+"
-        r"(@?[\w.-]+(?:\s+[\w.-]+){0,3}?)(?:\s+compare their)?"
+        r"(?:compare\s+)?(@?[\w.'’-]+(?:\s+[\w.'’-]+){0,3}?)\s+(?:vs\.?|versus)\s+"
+        r"(@?[\w.'’-]+(?:\s+[\w.'’-]+){0,3}?)(?:\s+compare(?: their)?)?"
         r"(?:\s+(?:in |for )?(?:the )?(last (?:1 week|week|7 days|14 days|30 days|90 days)"
-        r"|this week|this month|this year|all time|today))?(?:\s+performance)?[?.!]?",
-        question.strip(), re.I,
+        r"|this week|this month|this year|all time|today))?(?:\s+performance)?",
+        text, re.I,
     )
     if match:
         left, right, period = match.groups()
@@ -63,24 +67,52 @@ _METRICS = {"total": "PRs created", "merged": "merged PRs", "open": "open PRs",
             "closed": "closed unmerged PRs", "merge_rate": "merge rate", "closed_rate": "closed unmerged rate"}
 
 
-def _resolve(db, names, current):
+def _resolve(db, plan, current):
+    """A bare first name must be unique. Explicit @handles only match usernames."""
+    names = plan.students
+    if len(names) > 4:
+        return {"answer": "Compare up to four students at a time.", "rows": []}
     ids = []
-    for name in names:
+    for index, name in enumerate(names):
         if name == "$current":
             if not current:
-                return None
+                return {"answer": "Open a student profile or enter their name.", "rows": []}
             ids.append(current)
             continue
-        target = name.strip().lstrip("@").lower()
+        name = " ".join(name.split())
+        target = name.removeprefix("@").lower()
         if not target or len(target) > 150:
-            return None
-        matches = db.query(Student.id, Student.github_username).filter(
-            Student.is_active.is_(True),
-            or_(func.lower(Student.github_username) == target, func.lower(Student.display_name) == target),
-        ).order_by((func.lower(Student.github_username) == target).desc()).limit(2).all()
-        if not matches or (len(matches) > 1 and matches[0].github_username.lower() != target):
-            return None
+            return {"answer": "Enter a name or GitHub username for each student.", "rows": []}
+        login = func.lower(Student.github_username)
+        display = func.lower(func.trim(Student.display_name))
+        condition = login == target
+        if not name.startswith("@"):
+            # Match complete leading words only. "Sam" must never silently select "Samuel".
+            condition = or_(condition, display == target, display.startswith(target + " ", autoescape=True))
+        matches = (db.query(Student.id, Student.github_username, Student.display_name)
+                   .filter(Student.is_active.is_(True), condition)
+                   .order_by(login).limit(7).all())
+        if not matches:
+            return {"answer": f'No active student matches “{name}”. Check the spelling or try their @username.',
+                    "rows": []}
+        if len(matches) > 1:
+            result = {"answer": f'Which “{name}” do you mean? Use their @username.', "rows": []}
+            if plan.report == "summary" and len(names) == 2 and "$current" not in names:
+                choices = []
+                for student in matches[:6]:
+                    pair = list(names)
+                    pair[index] = "@" + student.github_username
+                    choices.append({"label": student.display_name or student.github_username,
+                                    "username": student.github_username,
+                                    "question": f"{pair[0]} vs {pair[1]} {_PERIODS[plan.period]}"})
+                result["choices"] = choices
+                result["answer"] = f'Which “{name}” do you mean?'
+                if len(matches) > 6:
+                    result["answer"] += " Showing six matches. Enter a full name to narrow the list."
+            return result
         ids.append(matches[0].id)
+    if len(set(ids)) != len(ids):
+        return {"answer": "Those names match the same student. Choose two different students.", "rows": []}
     return ids
 
 
@@ -104,9 +136,9 @@ def _prs(n):
 @cached_dashboard
 def answer_report(*, db: Session, plan: Plan, student_id: int | None):
     limit = min(20, max(1, plan.limit))
-    ids = _resolve(db, plan.students, student_id) if len(plan.students) <= 4 else None
-    if ids is None or len(set(ids)) != len(ids):
-        return {"answer": "I couldn’t identify everyone. Use up to four exact @usernames from Students.", "rows": []}
+    ids = _resolve(db, plan, student_id)
+    if isinstance(ids, dict):
+        return ids
 
     students = db.query(Student.id, Student.github_username, Student.display_name, Student.last_synced_at).filter(Student.is_active.is_(True))
     if ids:

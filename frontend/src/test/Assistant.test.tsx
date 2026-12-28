@@ -105,3 +105,22 @@ it('shows a linked comparison with a transparent score and source rounds, withou
   fireEvent.click(screen.getAllByRole('button', { name: '@alex' })[0]);
   expect(select).toHaveBeenCalledWith(5);
 });
+
+it('resolves a shared first name with one click and retains the comparison period', async () => {
+  const fetcher = vi.fn()
+    .mockResolvedValueOnce(Response.json({
+      answer: 'Which Sam?', rows: [], choices: [
+        { label: 'Sam Lee', username: 'slee', question: '@slee vs Alex last 7 days' },
+        { label: 'Sam Ray', username: 'sray', question: '@sray vs Alex last 7 days' },
+      ],
+    }))
+    .mockResolvedValueOnce(Response.json({ answer: 'Student comparison · last 7 days', rows: [] }));
+  vi.stubGlobal('fetch', fetcher);
+  render(<Assistant studentId={null} onSelect={vi.fn()} />);
+  const input = await open();
+  fireEvent.change(input, { target: { value: 'sam vs alex last 7 days' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Send question' }));
+  fireEvent.click(await screen.findByRole('button', { name: /Sam Lee/ }));
+  expect(await screen.findByText('Student comparison · last 7 days')).toBeInTheDocument();
+  expect(JSON.parse(fetcher.mock.calls[1][1].body).question).toBe('@slee vs Alex last 7 days');
+});
