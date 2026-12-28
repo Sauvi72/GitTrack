@@ -1,27 +1,24 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useRef, Suspense } from 'react';
 import {
-  ArrowLeft,
-  RefreshCw,
-  ExternalLink,
-  GitPullRequest,
-  GitMerge,
-  AlertCircle,
-  FolderGit2,
-  Building,
-  Calendar,
-  Clock,
-  Database,
-  CheckCircle2,
-  AlertTriangle,
-  Layers,
-  Activity,
-  Filter,
+  ArrowLeft, RefreshCw, ExternalLink, GitPullRequest, GitMerge, AlertCircle, FolderGit2, Building, X,
 } from 'lucide-react';
 import type { SyncJobs } from '../services/useSyncJobs';
 import { api } from '../services/api';
-import { StudentStatistics, PullRequest } from '../types';
+import type { StudentStatistics, PullRequest } from '../types';
 import { StatusBadge } from '../components/StatusBadge';
 import { MetricCard } from '../components/MetricCard';
+import { asUtc, StudentProfileHeader, type Period } from './StudentProfileHeader';
+import type { ProfileInsightsProps, Scope } from '../components/ProfileInsights';
+import './student-detail.css';
+
+// A stale chunk after deployment should leave the PR history and sync controls usable.
+const ProfileInsights = React.lazy<React.ComponentType<ProfileInsightsProps>>(() => import('../components/ProfileInsights').catch(() => ({
+  default: () => <div role="alert" className="profile-error">
+    Charts couldn’t load. <button onClick={() => window.location.reload()}>Refresh page</button>
+  </div>,
+})));
+type Status = PullRequest['status'] | '';
+const statuses: [Status, string][] = [['', 'All'], ['MERGED', 'Merged'], ['OPEN', 'Open'], ['CLOSED_UNMERGED', 'Closed unmerged']];
 
 interface StudentDetailPageProps {
   sync: SyncJobs;
@@ -30,395 +27,118 @@ interface StudentDetailPageProps {
   onBack: () => void;
 }
 
-export const StudentDetailPage: React.FC<StudentDetailPageProps> = ({ studentId, onBack, sync, fromOverview }) => {
-  const [stats, setStats] = useState<StudentStatistics | null>(null);
-  const [prs, setPrs] = useState<PullRequest[]>([]);
-  const [statusFilter, setStatusFilter] = useState<string>('');
+function jump(target: HTMLElement | null) {
+  if (!target) return;
+  target.focus({preventScroll: true});
+  target.scrollIntoView({block: 'start', behavior: window.matchMedia?.('(prefers-reduced-motion: no-preference)').matches ? 'smooth' : 'auto'});
+}
 
-  // Date filter presets: 'today', '7d', 'this_week', 'this_month', 'this_year', '', 'custom'
-  const [timeframe, setTimeframe] = useState<string>('');
-  const [filterBy, setFilterBy] = useState<'created' | 'merged'>('created');
-  const [dateFrom, setDateFrom] = useState<string>('');
-  const [dateTo, setDateTo] = useState<string>('');
-  const [showCustomPicker, setShowCustomPicker] = useState<boolean>(false);
-
-  const [isLoading, setIsLoading] = useState(true);
-  const [starting, setStarting] = useState(false);
-  const isSyncing = starting || sync.busy(studentId);
+export function StudentDetailPage({ studentId, onBack, sync, fromOverview }: StudentDetailPageProps) {
+  const [profile, setStats] = useState<StudentStatistics | null>(null);
+  const [result, setResult] = useState<Awaited<ReturnType<typeof api.getPullRequests>> | null>(null);
+  const [period, setPeriod] = useState<Period>({ range: '' });
+  const [scope, setScope] = useState<Scope | undefined>();
+  const [statusFilter, setStatusFilter] = useState<Status>('');
   const [page, setPage] = useState(1);
-  const [pages, setPages] = useState(1);
-  const [total, setTotal] = useState(0);
-  const [message, setMessage] = useState<{ text: string; type: 'success' | 'error' | 'info' } | null>(null);
-
+  const [updating, setUpdating] = useState(true);
+  const [statsFailed, setStatsFailed] = useState(false);
+  const [historyFailed, setHistoryFailed] = useState(false);
+  const [retryStats, setRetryStats] = useState(0);
+  const [retryHistory, setRetryHistory] = useState(0);
+  const [starting, setStarting] = useState(false);
+  const history = useRef<HTMLElement>(null);
+  const isSyncing = starting || sync.busy(studentId);
   const filters = React.useMemo(() => ({
-    date_range: timeframe === 'custom' ? undefined : timeframe || undefined,
-    date_from: timeframe === 'custom' ? dateFrom || undefined : undefined,
-    date_to: timeframe === 'custom' ? dateTo || undefined : undefined,
-    filter_by: filterBy,
-  }), [timeframe, dateFrom, dateTo, filterBy]);
+    date_range: period.range === 'custom' ? undefined : period.range || undefined,
+    date_from: period.from, date_to: period.to, filter_by: 'created',
+  }), [period]);
 
   useEffect(() => {
     let current = true;
+    setStatsFailed(false);
+    setUpdating(true);
     api.getStudentStatistics(studentId, filters).then(data => {
       if (current) setStats(data);
-    }).catch(() => {
-      if (current) setMessage({ type: 'error', text: 'Could not load student statistics.' });
-    });
+    }).catch(() => { if (current) setStatsFailed(true); })
+      .finally(() => { if (current) setUpdating(false); });
     return () => { current = false; };
-  }, [studentId, filters, sync.revision]);
+  }, [studentId, filters, sync.revision, retryStats]);
 
   useEffect(() => {
     let current = true;
-    setIsLoading(true);
-    api.getPullRequests({ student_id: studentId, status: statusFilter || undefined, ...filters, page, limit: 50 })
+    setHistoryFailed(false);
+    setResult(null);
+    api.getPullRequests({ student_id: studentId, status: statusFilter || undefined, ...scope, ...filters, page, limit: 50 })
       .then(data => {
         if (!current) return;
-        setPrs(data.items);
-        setPages(data.total_pages);
-        setTotal(data.total);
-      }).catch(() => {
-        if (!current) return;
-        setPrs([]);
-        setMessage({ type: 'error', text: 'Could not load pull requests.' });
-      }).finally(() => { if (current) setIsLoading(false); });
+        if (page > Math.max(1, data.total_pages)) setPage(Math.max(1, data.total_pages));
+        else setResult(data);
+      }).catch(() => { if (current) setHistoryFailed(true); });
     return () => { current = false; };
-  }, [studentId, statusFilter, filters, page, sync.revision]);
+  }, [studentId, scope, statusFilter, filters, page, sync.revision, retryHistory]);
 
-  const handleSync = async () => {
-    setStarting(true);
-    setMessage(null);
-    try {
-      await sync.start(studentId);
-    } finally {
-      setStarting(false);
-    }
-  };
-
-  const handleSelectTimeframe = (preset: string) => {
+  const viewPRs = useCallback((nextScope?: Scope, status: Status = '') => {
     setPage(1);
-    if (preset === 'custom') {
-      setShowCustomPicker(true);
-      setTimeframe('custom');
-    } else {
-      setShowCustomPicker(false);
-      setTimeframe(preset);
-      setDateFrom('');
-      setDateTo('');
-    }
-  };
+    setScope(nextScope);
+    setStatusFilter(status);
+    jump(history.current);
+  }, []);
 
-  const getActiveFilterLabel = () => {
-    switch (timeframe) {
-      case 'today':
-        return 'Today';
-      case '7d':
-        return 'Last 7 Days';
-      case 'this_week':
-        return 'This Week';
-      case 'this_month':
-        return 'This Month';
-      case 'this_year':
-        return 'This Year';
-      case 'custom':
-        return `Custom (${dateFrom || 'start'} to ${dateTo || 'end'})`;
-      default:
-        return 'All Time';
-    }
-  };
-
-  const syncInfo = stats?.sync_info;
-
+  const stats = updating || statsFailed ? null : profile;
+  const isLoading = !result && !historyFailed;
+  const {items: prs = [], total, total_pages: pages = 1} = result ?? {};
+  const card = {loading: !stats && !statsFailed};
+  const activeScope = scope && ('repository' in scope ? scope.repository : scope.organization);
   return (
     <div className="student-detail space-y-4">
-      {/* Navigation & Action Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <button
-          onClick={onBack} aria-label={fromOverview ? 'Back to Overview' : 'Back to Students Directory'}
-          className="inline-flex items-center gap-2.5 px-4 py-2 bg-white hover:bg-[#def3e9]/60 text-[#09261a] border border-[#0d3824]/25 hover:border-[#0d3824]/50 rounded-xl text-sm font-bold shadow-sm hover:shadow transition-all group"
-        >
-          <div className="p-1 rounded-lg bg-[#eaf4ed] group-hover:bg-[#0d3824] text-[#0d3824] group-hover:text-white transition-colors">
-            <ArrowLeft className="w-4 h-4 transition-transform group-hover:-translate-x-0.5" />
-          </div>
-          <span><span className="hidden sm:inline">Back to </span>{fromOverview ? 'Overview' : 'Students'}</span>
+      <div className="profile-actions">
+        <button onClick={onBack} aria-label={fromOverview ? 'Back to Overview' : 'Back to Students Directory'}>
+          <ArrowLeft size={16}/>{fromOverview ? 'Overview' : 'Students'}
         </button>
-
-        <div className="flex items-center gap-2">
-          {/* Sync Button */}
-          <button
-            onClick={handleSync}
-            disabled={isSyncing}
-            title="Fetches new PRs & updates status of currently open PRs"
-            className="inline-flex items-center gap-2 px-4 py-2 primary-action text-sm rounded-xl transition-all disabled:opacity-50"
-          >
-            <RefreshCw className={`w-4 h-4 ${isSyncing ? 'animate-spin' : ''}`} />
-            {isSyncing ? 'Syncing...' : 'Sync Now'}
-          </button>
-        </div>
+        <button className="primary-action" disabled={isSyncing} onClick={async () => {
+          setStarting(true);
+          try { await sync.start(studentId); } finally { setStarting(false); }
+        }}>
+          <RefreshCw size={15} className={isSyncing ? 'motion-safe:animate-spin' : ''}/>
+          {isSyncing ? 'Syncing…' : 'Sync Now'}
+        </button>
       </div>
-
-      {/* Notification Banner */}
-      {message && (
-        <div
-          className={`p-3.5 rounded-2xl border text-xs flex items-center justify-between shadow-xs animate-in fade-in duration-200 ${message.type === 'success'
-              ? 'bg-[#eaf4ed] border-[#d6ecdc] text-[#1e613b]'
-              : message.type === 'error'
-                ? 'bg-[#fef2f2] border-[#fee2e2] text-[#991b1b]'
-                : 'bg-[#fdf3e5] border-[#f8e4c7] text-[#b87320]'
-            }`}
-        >
-          <div className="flex items-center gap-2">
-            {message.type === 'success' ? (
-              <CheckCircle2 className="w-4 h-4 text-[#1e613b] shrink-0" />
-            ) : (
-              <AlertCircle className="w-4 h-4 text-[#991b1b] shrink-0" />
-            )}
-            <span className="font-medium">{message.text}</span>
-          </div>
-          <button
-            onClick={() => setMessage(null)}
-            className="text-slate-400 hover:text-slate-700 font-bold ml-4 text-sm"
-          >
-            ✕
-          </button>
-        </div>
-      )}
-
-      {/* Student Profile & Sync Telemetry Header */}
-      <div className="bg-white rounded-2xl border border-[#dde6e1] p-4 sm:p-5 shadow-xs flex flex-wrap items-center justify-between gap-4">
-        <div className="flex items-center gap-4">
-          <div className="shrink-0 w-12 h-12 rounded-2xl bg-[#0d3824] text-[#def3e9] flex items-center justify-center text-xl font-extrabold shadow-sm">
-            {stats?.github_username ? stats.github_username.charAt(0).toUpperCase() : 'U'}
-          </div>
-          <div>
-            <div className="flex items-center gap-2.5">
-              <h2 className="text-xl sm:text-2xl tracking-tight font-bold text-[#11241a]">
-                {stats?.display_name || stats?.github_username}
-              </h2>
-            </div>
-            <a
-              href={stats?.profile_url}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 text-xs text-[#516358] hover:text-[#0d3824] mt-1 font-mono transition-colors font-medium"
-            >
-              @{stats?.github_username}
-              <ExternalLink className="w-3.5 h-3.5 text-slate-400" />
-            </a>
-          </div>
-        </div>
-
-        {/* Last Synced Info */}
-        <div className="flex flex-wrap items-center gap-2 text-xs text-[#516358] font-medium">
-          <Clock className="w-4 h-4 text-[#516358]" />
-          <span>Last Synced:</span>
-          <span className="font-bold text-[#11241a]">
-            {stats?.last_synced_at
-              ? new Date(stats.last_synced_at).toLocaleString()
-              : 'Never'}
-          </span>
-        </div>
+      <StudentProfileHeader stats={profile} period={period} onPeriod={next => {
+        setPage(1); setPeriod(next); setScope(undefined); setStatusFilter('');
+      }}/>
+      {statsFailed && <div role="alert" className="profile-error">
+        Couldn’t load student statistics. <button onClick={() => setRetryStats(n => n+1)}>Retry</button>
+      </div>}
+      <div className="profile-metrics">
+        <MetricCard {...card} title="PRs created" value={stats?.total_prs ?? '—'} icon={<GitPullRequest/>}
+          onClick={() => viewPRs()} />
+        <MetricCard {...card} title="Merged PRs" value={stats?.merged_prs ?? '—'} icon={<GitMerge/>} color="emerald"
+          onClick={() => viewPRs(undefined, 'MERGED')} />
+        <MetricCard {...card} title="Open PRs" value={stats?.open_prs ?? '—'} icon={<GitPullRequest/>} color="amber"
+          onClick={() => viewPRs(undefined, 'OPEN')} />
+        <MetricCard {...card} title="Closed unmerged" value={stats?.closed_unmerged_prs ?? '—'} icon={<AlertCircle/>} color="rose"
+          onClick={() => viewPRs(undefined, 'CLOSED_UNMERGED')} />
+        <MetricCard {...card} title="Repositories" value={stats?.unique_repositories ?? '—'} icon={<FolderGit2/>} color="blue"
+          onClick={stats ? () => jump(document.getElementById('repository')) : undefined} />
+        <MetricCard {...card} title="Organizations" value={stats?.unique_organizations ?? '—'} icon={<Building/>} color="purple"
+          onClick={stats ? () => jump(document.getElementById('organization')) : undefined} />
       </div>
-
-      {/* Date Filter Dropdown Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 bg-white px-4 py-3 rounded-2xl border border-[#dde6e1] shadow-xs">
-        <div className="flex items-center gap-2.5">
-          <Calendar className="w-4 h-4 text-[#1e613b] shrink-0" />
-          <span className="text-xs font-bold text-[#11241a]">Time Period:</span>
-          <select
-            value={timeframe}
-            onChange={(e) => handleSelectTimeframe(e.target.value)}
-            className="bg-[#f4f9f5] border border-[#dde6e1] text-[#11241a] font-semibold text-xs rounded-xl px-3 py-1.5 focus:outline-none focus:ring-1 focus:ring-[#0d3824] cursor-pointer"
-          >
-            <option value="">All Time</option>
-            <option value="today">Today</option>
-            <option value="this_week">This Week</option>
-            <option value="this_month">This Month</option>
-            <option value="this_year">This Year</option>
-            <option value="custom">Custom Range</option>
-          </select>
-        </div>
-
-        {timeframe === 'custom' && (
-          <div className="flex flex-wrap items-center gap-2 text-xs animate-in fade-in duration-150">
-            <span className="text-[#718076] text-xs font-medium">From:</span>
-            <input
-              type="date"
-              value={dateFrom}
-              onChange={(e) => { setPage(1); setDateFrom(e.target.value); }}
-              className="px-2.5 py-1 text-xs bg-[#f4f9f5] border border-[#dde6e1] rounded-xl focus:outline-none focus:ring-1 focus:ring-[#0d3824] text-[#11241a]"
-            />
-            <span className="text-[#718076] text-xs font-medium">To:</span>
-            <input
-              type="date"
-              value={dateTo}
-              onChange={(e) => { setPage(1); setDateTo(e.target.value); }}
-              className="px-2.5 py-1 text-xs bg-[#f4f9f5] border border-[#dde6e1] rounded-xl focus:outline-none focus:ring-1 focus:ring-[#0d3824] text-[#11241a]"
-            />
-          </div>
-        )}
-      </div>
-
-      {/* KPI Cards Grid (10 Core Requirements) */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-3">
-        <MetricCard
-          title={filterBy === 'created' ? 'PRs Created' : 'PRs Selected'}
-          value={stats?.total_prs ?? 0}
-          subtitle={`Window: ${getActiveFilterLabel()}`}
-          icon={<GitPullRequest className="w-4 h-4 text-slate-600" />}
-        />
-        <MetricCard
-          title="Merged PRs"
-          value={stats?.merged_prs ?? 0}
-          subtitle={`${stats?.merge_percentage ?? 0}% merge rate`}
-          icon={<GitMerge className="w-4 h-4 text-emerald-600" />}
-          color="emerald"
-        />
-        <MetricCard
-          title="Open in Window"
-          value={stats?.open_prs ?? 0}
-          subtitle={`${stats?.prs_currently_open_overall ?? 0} open total`}
-          icon={<GitPullRequest className="w-4 h-4 text-blue-600" />}
-          color="blue"
-        />
-        <MetricCard
-          title="Closed Unmerged"
-          value={stats?.closed_unmerged_prs ?? 0}
-          subtitle="Closed without a merge"
-          icon={<AlertCircle className="w-4 h-4 text-rose-500" />}
-          color="rose"
-        />
-        <MetricCard
-          title="Repos Active"
-          value={stats?.unique_repositories ?? 0}
-          subtitle="Distinct repositories"
-          icon={<FolderGit2 className="w-4 h-4 text-purple-600" />}
-          color="purple"
-        />
-        <MetricCard
-          title="Orgs Active"
-          value={stats?.unique_organizations ?? 0}
-          subtitle="External organizations"
-          icon={<Building className="w-4 h-4 text-indigo-600" />}
-          color="indigo"
-        />
-      </div>
-
-      {/* Scope Breakdown (Repositories & Organizations for Selected Window) */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        {/* Repositories */}
-        <div className="report-panel profile-breakdown flex flex-col">
-          <div className="flex items-center justify-between mb-3 pb-2 border-b border-slate-100">
-            <h3 className="font-bold text-slate-900 text-sm flex items-center gap-2">
-              <FolderGit2 className="w-4 h-4 text-emerald-600" />
-              Repositories
-            </h3>
-            <span className="text-xs text-slate-500 font-medium">
-              {getActiveFilterLabel()}
-            </span>
-          </div>
-
-          <div className="space-y-2 max-h-[440px] overflow-y-auto pr-1 flex-1">
-            {stats?.repositories && stats.repositories.length > 0 ? (
-              stats.repositories.map((r) => (
-                <div
-                  key={r.repository}
-                  className="flex flex-wrap justify-between gap-2 items-center text-sm p-3 rounded-xl bg-[#f5f9f7] border border-[#ecf2ee]"
-                >
-                  <span className="text-[#184637] font-semibold [overflow-wrap:anywhere]" title={r.repository}>
-                    {r.repository}
-                  </span>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-bold text-slate-900">{r.total} {r.total === 1 ? 'PR' : 'PRs'}</span>
-                    <span className="text-xs text-emerald-700 font-bold bg-emerald-50 px-2 py-0.5 rounded-md border border-emerald-100">
-                      {r.merged} merged
-                    </span>
-                    {r.open > 0 && (
-                      <span className="text-xs text-blue-700 font-bold bg-blue-50 px-2 py-0.5 rounded-md border border-blue-100">
-                        {r.open} open
-                      </span>
-                    )}
-                  </div>
-                </div>
-              ))
-            ) : (
-              <div className="text-sm text-slate-400 py-16 text-center flex items-center justify-center h-full">
-                No repository contributions recorded in this time window.
-              </div>
-            )}
-          </div>
-        </div>
-
-        {/* Organizations */}
-        <div className="report-panel profile-breakdown flex flex-col">
-          <div className="flex items-center justify-between mb-3 pb-2 border-b border-slate-100">
-            <h3 className="font-bold text-slate-900 text-sm flex items-center gap-2">
-              <Building className="w-4 h-4 text-blue-600" />
-              Organizations
-            </h3>
-            <span className="text-xs text-slate-500 font-medium">
-              {getActiveFilterLabel()}
-            </span>
-          </div>
-
-          <div className="space-y-2 max-h-[440px] overflow-y-auto pr-1 flex-1">
-            {stats?.organizations && stats.organizations.length > 0 ? (
-              stats.organizations.map((o) => (
-                <div
-                  key={o.organization}
-                  className="flex flex-wrap justify-between gap-2 items-center text-sm p-3 rounded-xl bg-[#f5f9f7] border border-[#ecf2ee]"
-                >
-                  <span className="font-bold text-slate-900">{o.organization}</span>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-slate-900 font-bold">{o.total} {o.total === 1 ? 'PR' : 'PRs'}</span>
-                    <span className="text-xs text-emerald-700 font-bold bg-emerald-50 px-2 py-0.5 rounded-md border border-emerald-100">
-                      {o.merged} merged
-                    </span>
-                    {o.open > 0 && (
-                      <span className="text-xs text-blue-700 font-bold bg-blue-50 px-2 py-0.5 rounded-md border border-blue-100">
-                        {o.open} open
-                      </span>
-                    )}
-                  </div>
-                </div>
-              ))
-            ) : (
-              <div className="text-sm text-slate-400 py-16 text-center flex items-center justify-center h-full">
-                No organization contributions recorded in this time window.
-              </div>
-            )}
-          </div>
-        </div>
-      </div>
-
-      {/* Pull Requests History Table */}
-      <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm overflow-hidden">
-        <div className="p-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h3 className="font-semibold text-slate-900 text-sm flex items-center gap-2">
-              <span>Pull Request History</span>
-              <span className="text-xs font-normal text-slate-400">({total} total)</span>
-            </h3>
-            <p className="text-xs text-slate-400">
-              From the last GitHub sync
-            </p>
-          </div>
-
-          {/* Status Sub-filter */}
-          <div className="flex flex-wrap items-center gap-1 text-xs bg-slate-100 p-0.5 rounded-xl">
-            {['', 'MERGED', 'OPEN', 'CLOSED_UNMERGED'].map((st) => (
-              <button
-                key={st} aria-pressed={statusFilter === st}
-                onClick={() => { setPage(1); setStatusFilter(st); }}
-                className={`px-2 py-1.5 rounded-lg transition-all ${statusFilter === st
-                    ? 'bg-white text-slate-900 font-semibold shadow-xs'
-                    : 'text-slate-500 hover:text-slate-900'
-                  }`}
-              >
-                {st === '' ? 'All' : st === 'CLOSED_UNMERGED' ? 'Closed unmerged' : st === 'OPEN' ? 'Open' : 'Merged'}
-              </button>
+      <Suspense fallback={stats && <div className="profile-loading" role="status">Loading activity…</div>}>
+        <ProfileInsights stats={stats} onSelect={viewPRs}/>
+      </Suspense>
+      {!stats && !statsFailed && <div className="profile-loading" role="status">Loading statistics…</div>}
+      <section className="report-panel profile-history" ref={history} tabIndex={-1} aria-label="Pull request history">
+        <div className="profile-section-title">
+          <h3><GitPullRequest/>Pull request history {total !== undefined && <small>({total})</small>}</h3>
+          <div className="plot-switch" role="group" aria-label="Filter history by status">
+            {statuses.map(([status, label]) => (
+              <button key={status} aria-pressed={statusFilter === status}
+                onClick={() => { setPage(1); setStatusFilter(status); }}>{label}</button>
             ))}
           </div>
         </div>
+        {scope && <button className="scope-clear" onClick={() => {setScope(undefined); setPage(1);}}
+          aria-label={`Clear filter for ${activeScope}`}>{activeScope} <X size={14}/></button>}
 
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse text-sm">
@@ -428,7 +148,7 @@ export const StudentDetailPage: React.FC<StudentDetailPageProps> = ({ studentId,
                 <th className="py-3.5 px-4">Repository</th>
                 <th className="py-3.5 px-4">Status</th>
                 <th className="py-3.5 px-4">Code Delta</th>
-                <th className="py-3.5 px-4">Created (UTC/IST)</th>
+                <th className="py-3.5 px-4">Created</th>
                 <th className="py-3.5 px-4">Merged / Closed</th>
               </tr>
             </thead>
@@ -436,19 +156,24 @@ export const StudentDetailPage: React.FC<StudentDetailPageProps> = ({ studentId,
               {isLoading ? (
                 <tr>
                   <td colSpan={6} className="py-12 text-center text-slate-400 text-sm">
-                    <RefreshCw className="w-5 h-5 animate-spin mx-auto mb-2 text-slate-300" />
-                    Querying local database...
+                    <RefreshCw className="w-5 h-5 motion-safe:animate-spin mx-auto mb-2 text-slate-300" />
+                    Loading pull requests…
                   </td>
                 </tr>
+              ) : historyFailed ? (
+                <tr><td colSpan={6} className="profile-error">
+                  <span role="alert">Couldn’t load pull requests.</span>{' '}
+                  <button onClick={() => setRetryHistory(n => n+1)}>Retry</button>
+                </td></tr>
               ) : prs.length === 0 ? (
                 <tr>
                   <td colSpan={6} className="py-12 text-center text-slate-400 text-sm">
-                    No pull requests found matching the current filter window ({getActiveFilterLabel()}).
+                    No pull requests match these filters.
                   </td>
                 </tr>
               ) : (
                 prs.map((pr) => (
-                  <tr key={pr.id} className="hover:bg-slate-50/80 transition-colors">
+                  <tr key={pr.id} className="pr-entry">
                     <td className="py-3.5 px-4 max-w-sm">
                       <a
                         href={pr.html_url}
@@ -456,11 +181,14 @@ export const StudentDetailPage: React.FC<StudentDetailPageProps> = ({ studentId,
                         rel="noopener noreferrer"
                         className="font-bold text-slate-900 hover:text-emerald-700 flex items-center gap-1.5 transition-colors text-sm"
                       >
-                        <span className="truncate">{pr.title}</span>
+                        <span className="line-clamp-2">{pr.title}</span>
                         <ExternalLink className="w-3.5 h-3.5 shrink-0 text-slate-400" />
                       </a>
-                      <div className="text-xs text-slate-500 font-mono mt-0.5">
-                        #{pr.pr_number} • {pr.commits} {pr.commits === 1 ? 'commit' : 'commits'}
+                      <div className="text-xs text-slate-500 mt-1">
+                        #{pr.pr_number}
+                        {pr.commits > 0 && ` · ${pr.commits} ${pr.commits === 1 ? 'commit' : 'commits'}`}
+                        {pr.changed_files > 0 && ` · ${pr.changed_files} ${pr.changed_files === 1 ? 'file' : 'files'}`}
+                        {pr.comments + pr.review_comments > 0 && ` · ${pr.comments + pr.review_comments} ${pr.comments + pr.review_comments === 1 ? 'comment' : 'comments'}`}
                         {pr.merged_by && ` • Merged by ${pr.merged_by}`}
                       </div>
                     </td>
@@ -471,17 +199,19 @@ export const StudentDetailPage: React.FC<StudentDetailPageProps> = ({ studentId,
                       <StatusBadge status={pr.status} size="sm" />
                     </td>
                     <td className="py-3.5 px-4 font-mono text-xs">
-                      <span className="text-emerald-700 font-bold">+{pr.additions}</span>{' '}
-                      <span className="text-rose-700 font-bold">-{pr.deletions}</span>
+                      {pr.changed_files || pr.additions || pr.deletions ? <>
+                        <span className="text-emerald-700 font-bold">+{pr.additions}</span>{' '}
+                        <span className="text-rose-700 font-bold">−{pr.deletions}</span>
+                      </> : <span title="No code changes recorded">—</span>}
                     </td>
                     <td className="py-3.5 px-4 text-slate-600 whitespace-nowrap text-xs font-medium">
-                      {new Date(pr.created_at_github).toLocaleDateString()}
+                      {asUtc(pr.created_at_github).toLocaleDateString()}
                     </td>
                     <td className="py-3.5 px-4 text-slate-600 whitespace-nowrap text-xs font-medium">
                       {pr.merged_at
-                        ? new Date(pr.merged_at).toLocaleDateString()
+                        ? asUtc(pr.merged_at).toLocaleDateString()
                         : pr.closed_at
-                          ? new Date(pr.closed_at).toLocaleDateString()
+                          ? asUtc(pr.closed_at).toLocaleDateString()
                           : '—'}
                     </td>
                   </tr>
@@ -492,12 +222,12 @@ export const StudentDetailPage: React.FC<StudentDetailPageProps> = ({ studentId,
         </div>
         {pages > 1 && (
           <div className="flex items-center justify-end gap-4 p-4 text-sm">
-            <button disabled={isLoading || page === 1} onClick={() => setPage(page - 1)} className="disabled:opacity-40">Previous</button>
+            <button disabled={isLoading || page === 1} onClick={() => { setPage(page - 1); jump(history.current); }} className="disabled:opacity-40">Previous</button>
             <span>Page {page} of {pages}</span>
-            <button disabled={isLoading || page >= pages} onClick={() => setPage(page + 1)} className="disabled:opacity-40">Next</button>
+            <button disabled={isLoading || page >= pages} onClick={() => { setPage(page + 1); jump(history.current); }} className="disabled:opacity-40">Next</button>
           </div>
         )}
-      </div>
+      </section>
     </div>
   );
-};
+}

@@ -3,6 +3,7 @@ import React from 'react';
 interface MetricCardProps {
   title: string;
   loading?: boolean;
+  onClick?: () => void;
   value: string | number;
   subtitle?: string;
   icon: React.ReactNode;
@@ -21,16 +22,17 @@ function tilt(event: React.PointerEvent<HTMLDivElement>) {
   card.style.setProperty('--shine', `${x * 100}% ${y * 100}%`);
 }
 
-export function MetricCard({ title, loading, value, subtitle, icon, color = 'slate' }: MetricCardProps) {
+export function MetricCard({ title, onClick, loading, value, subtitle, icon, color = 'slate' }: MetricCardProps) {
   return (
     <div className="metric-frame" onPointerMove={tilt}>
       <div className="metric-surface">
+        {onClick && <button type="button" className="metric-link" aria-label={`View ${title}`} onClick={onClick} />}
         <span className={`metric-icon metric-${color}`} aria-hidden>{icon}</span>
         <span className="metric-title">{title}</span>
         <div className="metric-value" aria-busy={loading}>
           {loading ? (
             <span aria-hidden className="inline-block h-5 w-16 rounded-md bg-[#edf0ea] align-middle motion-safe:animate-pulse" />
-          ) : value}
+          ) : typeof value === 'number' && onClick ? value.toLocaleString('en-US') : value}
         </div>
         {subtitle && <div className="metric-note">{subtitle}</div>}
       </div>

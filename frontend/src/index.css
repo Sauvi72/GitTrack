@@ -205,12 +205,7 @@ button:disabled { cursor: default; }
 .directory-row td { padding-inline: 13px; }
 .directory-row > td:last-child svg { flex-shrink: 0; }
 .directory-row > td:last-child button { padding: 8px; }
-.student-detail h2, .student-detail a, .profile-breakdown span { overflow-wrap: anywhere; }
-.profile-breakdown h3 { font-size: 15px; }
-.student-detail .metric-title { padding-right: 0; }
-.student-detail .metric-icon { right: 10px; width: 32px; height: 32px; margin-top: -13px; }
 @media (max-width: 1099px) {
-  .student-detail .metric-icon { display: none; }
   .directory-table :is(td,th) { padding-inline: 8px; }
 }
 @media (max-width: 960px) {
@@ -240,6 +235,43 @@ button:disabled { cursor: default; }
   .directory-row td:last-child button { padding: 9px; }
   .directory-row td:last-child div > svg { display: none; }
   .directory-title { font-size: 21px; }
-  .profile-breakdown h3 { font-size: 13px; }
-  .student-detail .metric-title { font-size: 12px; }
+}
+
+/* Individual transform properties preserve positioning utilities on icon buttons. */
+#root button:enabled { cursor:pointer; }
+#root button:disabled { cursor:default; }
+#root button.primary-action:enabled {
+  --button-edge:#042820;
+  box-shadow:inset 0 1px 1px #ffffff42, 0 3px var(--button-edge), 0 6px 10px -5px #072d254d;
+}
+#root :is(.date-switch,.plot-switch,.topbar) button:is([aria-pressed=true],[aria-current=page]) {
+  box-shadow:inset 0 1px #ffffff8c, 0 2px #12664938, 0 3px 5px #031f171a;
+}
+#root button:enabled:is(:hover,:focus-visible):not(.metric-link,.gt-launcher,.profile-plot button) {
+  box-shadow:inset 0 1px 1px #ffffff35, 0 3px 0 var(--button-edge,#15543b22), 0 7px 12px -5px #10352833;
+}
+#root button:enabled:active:not(.gt-launcher,.metric-link,.profile-plot button) {
+  box-shadow:inset 0 2px 3px #08281d30, 0 1px var(--button-edge,#15543b22);
+}
+#root .primary-action:active { transform:none; }
+@media (prefers-reduced-motion:no-preference) {
+  #root button:enabled {
+    transition:translate .16s ease-out, rotate .18s ease-out, scale .16s ease-out,
+      box-shadow .16s, background-color .18s, color .18s;
+  }
+  @media (hover:hover) and (pointer:fine) {
+    #root button:enabled:is(:hover,:focus-visible):not(.profile-plot button,.metric-link) {
+      translate:0 -2px; rotate:x 7deg;
+    }
+    #root .profile-plot button:is(:hover,:focus-visible) .pr-column { translate:0 -3px; }
+    .pr-column { transition:translate .16s ease-out; }
+  }
+  #root button:enabled:active:not(.metric-link) {
+    translate:0 1px; rotate:x -5deg; scale:.98; transition-duration:55ms;
+  }
+  .metric-frame:has(button:active) .metric-surface { transform:translateY(1px) rotateX(-3deg) scale(.98); transition-duration:60ms; }
+}
+@media (prefers-reduced-motion:reduce) {
+  #root button { transition:none; }
+  #root button:enabled:active { filter:brightness(.9); }
 }
