@@ -21,6 +21,18 @@ export const App: React.FC = () => {
 
   const sync = useSyncJobs(Boolean(teacher));
 
+  function openProfile(id: number) {
+    setSelectedStudentId(id);
+    window.scrollTo({ top: 0 });
+  }
+
+  function navigate(tab: string) {
+    setSelectedStudentId(null);
+    if (tab === 'students') setStudentsEverVisited(true);
+    setCurrentTab(tab);
+    window.scrollTo({ top: 0 });
+  }
+
   function signedOut() {
     setAttempt(null);
     setChecking(false);
@@ -100,20 +112,16 @@ export const App: React.FC = () => {
   }
 
   return (
-    <div className="min-h-screen bg-[#faf6ee] text-[#11241a] flex flex-col font-sans">
+    <div className="workspace min-h-screen flex flex-col">
       <Header
         teacher={teacher}
         onLogout={handleLogout}
         onTeacherUpdated={(updated) => setTeacher(updated)}
         currentTab={selectedStudentId ? 'students' : currentTab}
-        onSelectTab={(tab) => {
-          setSelectedStudentId(null);
-          if (tab === 'students') setStudentsEverVisited(true);
-          setCurrentTab(tab);
-        }}
+        onSelectTab={navigate}
       />
 
-      <main className="p-4 sm:p-6 lg:p-8 flex-1 max-w-7xl w-full mx-auto">
+      <main className="px-4 sm:px-6 lg:px-8 pt-5 sm:pt-6 pb-24 flex-1 max-w-7xl w-full mx-auto">
         {checking && (
           <div className="mb-5 flex flex-wrap items-center gap-3 rounded-xl border border-[#d6e9da] bg-[#edf6ef] px-4 py-3 text-sm text-[#1a5132]">
             {problem ? (
@@ -143,7 +151,8 @@ export const App: React.FC = () => {
             key={selectedStudentId}
             studentId={selectedStudentId}
             sync={sync}
-            onBack={() => setSelectedStudentId(null)}
+            fromOverview={currentTab === 'overview'}
+            onBack={() => navigate(currentTab)}
           />
         ) : null}
 
@@ -152,17 +161,14 @@ export const App: React.FC = () => {
             revision={sync.revision}
             active={!!teacher && !selectedStudentId && currentTab === 'overview'}
             checking={checking}
-            onSelectStudent={(id) => setSelectedStudentId(id)}
-            onNavigateTab={(tab) => {
-              if (tab === 'students') setStudentsEverVisited(true);
-              setCurrentTab(tab);
-            }}
+            onSelectStudent={openProfile}
+            onNavigateTab={navigate}
           />
         </div>
 
         {teacher && studentsEverVisited && (
           <div className={!selectedStudentId && currentTab === 'students' ? '' : 'hidden'}>
-            <StudentsPage sync={sync} active={!selectedStudentId && currentTab === 'students'} onSelectStudent={(id) => setSelectedStudentId(id)} />
+            <StudentsPage sync={sync} active={!selectedStudentId && currentTab === 'students'} onSelectStudent={openProfile} />
           </div>
         )}
       </main>
@@ -170,8 +176,7 @@ export const App: React.FC = () => {
         onSelect={id => {
           setStudentsEverVisited(true);
           setCurrentTab('students');
-          setSelectedStudentId(id);
-          window.scrollTo({ top: 0 });
+          openProfile(id);
         }} />}
     </div>
   );

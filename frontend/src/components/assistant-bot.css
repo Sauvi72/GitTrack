@@ -101,7 +101,7 @@
 }
 @media (max-width: 600px) {
   .gt-launcher { right: .85rem; }
-  .gt-launcher .gt-robot { font-size: 62px; }
+  .gt-launcher .gt-robot { font-size: 52px; }
 }
 @media (prefers-reduced-motion: no-preference) {
   .gt-hover { animation: gt-float 3.8s ease-in-out infinite; }

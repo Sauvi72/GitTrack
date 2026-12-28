@@ -30,6 +30,10 @@ it('shows cards before the leaderboard, deduplicates requests and loads only sel
   expect(await screen.findByText('1234')).toBeInTheDocument();
   expect(screen.getByText('Loading rankings…')).toBeInTheDocument();
   expect(fetcher).toHaveBeenCalledTimes(3);
+  const bars = screen.getByRole('button', { name: 'Bar chart' });
+  fireEvent.click(bars);
+  expect(bars).toHaveAttribute('aria-pressed', 'true');
+  expect(fetcher).toHaveBeenCalledTimes(3);
   fireEvent.click(screen.getByText('Today'));
   await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(6));
   expect(fetcher.mock.calls.slice(3).every(([url]) => url.includes('date_range=today'))).toBe(true);
