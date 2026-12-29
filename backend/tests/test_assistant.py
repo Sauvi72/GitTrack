@@ -262,3 +262,100 @@ def test_ambiguous_choices_preserve_student_and_period(client, db_session, sampl
     assert chosen["source"] == "GitTrack"
     assert chosen["answer"].endswith("last 7 days")
     assert [p["id"] for p in chosen["comparison"]["students"]] == [sample[1].id, sample[2].id]
+
+
+@pytest.mark.parametrize("name, question", [
+    ("Rishav Raj", "rishav raj today pr"),
+    ("A Raj", "A Raj today PRs"),
+    ("Asha Devi Rao", "How many pull requests did Asha Devi Rao create today?"),
+    ("Sam Lee", "TODAY'S PRs for   SAM  LEE"),
+    ("Ana-Maria O'Neil", "Ana-Maria O'Neil’s PRs today"),
+    ("Jess Wong", "jess today prs"),
+    ("Display Name", "@gt-bot-0 today pr"),
+    ("Other Student", "gt-bot-0 PRs today"),
+])
+def test_student_daily_questions_without_key(client, db_session, sample, name, question):
+    from app.services.analytics_service import get_timezone_bounds
+    sample[0].display_name = name
+    sample[1].display_name = "Raj"
+    start, end = get_timezone_bounds("today")
+    prs = db_session.query(PullRequest).filter_by(student_id=sample[0].id).order_by(PullRequest.id).all()
+    prs[0].created_at_github = start
+    prs[1].created_at_github = start - datetime.timedelta(microseconds=1)
+    prs[2].created_at_github = end
+    db_session.commit()
+    result = client.post("/api/assistant", json={"question": question})
+    assert result.status_code == 200
+    data = result.json()
+    assert data["source"] == "GitTrack" and "today" in data["answer"]
+    assert [row["student_id"] for row in data["rows"]] == [sample[0].id]
+    assert "2 created · 1 merged · 0 open · 1 closed unmerged" in data["rows"][0]["value"]
+
+
+def test_single_shared_name_retries_with_exact_filters(client, sample, db_session):
+    sample[0].display_name = "Sam Lee"
+    sample[1].display_name = "Sam Rao"
+    sample[2].display_name = "Samuel"
+    sample[3].display_name = "Sam Chan"
+    db_session.commit()
+    result = client.post("/api/assistant", json={"question": "List Sam’s open PRs last 7 days"}).json()
+    assert [c["label"] for c in result["choices"]] == ["Sam Lee", "Sam Rao"]
+    retry = client.post("/api/assistant", json={"question": result["choices"][0]["question"]}).json()
+    assert "last 7 days" in retry["answer"]
+    assert [row["number"] for row in retry["rows"]] == [2]
+    for name in ["Sam Chan", "@gt-bot-3", "@sam", "Sa", "Missing Name"]:
+        data = client.post("/api/assistant", json={"question": name + " today pr"}).json()
+        assert not data["rows"] and "No active student" in data["answer"]
+
+
+@pytest.mark.parametrize("extracted", [("rao",), ("asha", "rao"), ("asha",), ()])
+def test_custom_question_recovers_full_name(client, db_session, sample, monkeypatch, extracted):
+    sample[0].display_name = "Asha Rao"
+    sample[1].display_name = "Rao"
+    sample[2].display_name = "Asha Kumar"
+    db_session.commit()
+
+    async def interpret(request):
+        return Plan(students=extracted, period="7d", report="summary", metric="total", guidance="", limit=5)
+    monkeypatch.setattr(assistant, "interpret", interpret)
+    data = client.post("/api/assistant", json={
+        "question": "Can you walk me through how Asha Rao did over the past seven days?"
+    }).json()
+    assert data["source"] == "custom"
+    assert [r["student_id"] for r in data["rows"]] == [sample[0].id]
+
+
+def test_platform_reports_without_key(client, sample, db_session):
+    from app.services.analytics_service import get_timezone_bounds
+    sample[0].display_name = "Asha Rao"
+    sample[1].display_name = "Ben Chen"
+    merged = db_session.query(PullRequest).filter_by(student_id=sample[0].id, status="MERGED").one()
+    today = get_timezone_bounds("today")[0]
+    merged.created_at_github = today - datetime.timedelta(minutes=1)
+    merged.merged_at = today
+    merged.commits, merged.additions = 4, 25
+    db_session.commit()
+
+    def ask(question, **context):
+        result = client.post("/api/assistant", json={"question": question, **context})
+        assert result.status_code == 200
+        return result.json()
+
+    assert "0 created" in ask("Asha Rao today pr")["rows"][0]["value"]
+    assert "1 merged" in ask("And yesterday?", previous="Asha Rao today pr")["rows"][0]["value"]
+    assert "0 created" in ask("What about Ben?", previous="Asha Rao today pr")["rows"][0]["value"]
+    assert "0 created" in ask("today prs", student_id=sample[1].id)["rows"][0]["value"]
+    assert "3 active students" in ask("How many students are there?")["answer"]
+    assert ask("Top 3 students by merged PRs last 7 days")["rows"][0]["label"] == "@gt-bot-0"
+    assert ask("Top organizations all time")["rows"][0]["label"] == "org"
+    assert ask("Asha's top repos")["rows"] == [{"label": "org/bot", "value": "3 PRs"}]
+    assert ask("How many commits did Asha Rao make?")["rows"][0]["value"] == "4"
+    assert "UTC" in ask("When was Ben last synced?")["rows"][0]["value"]
+    assert "Sync Now" in ask("How do I sync a student?")["answer"]
+    assert "2.10 / 5" in ask("Asha contribution score last 7 days")["answer"]
+    assert [r["number"] for r in ask("Which PRs were merged today?")["rows"]] == [1]
+    assert [r["number"] for r in ask("List open PRs in Org/Bot")["rows"]] == [2]
+    assert [r["number"] for r in ask("List Asha Rao open PRs in org")["rows"]] == [2]
+    assert not ask("List PRs in other/repo")["rows"]
+    assert "3 PRs created" in ask("List PRs in org/bot")["answer"]
+    assert "Never synced" in ask("@gt-bot-2 PRs today")["rows"][0]["value"]

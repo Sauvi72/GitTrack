@@ -32,8 +32,10 @@ def get_timezone_bounds(
 
     normalized_range = (date_range or "").lower().strip()
 
-    if normalized_range == "today":
+    if normalized_range in ("today", "yesterday"):
         start_local = now_local.replace(hour=0, minute=0, second=0, microsecond=0)
+        if normalized_range == "yesterday":
+            start_local -= datetime.timedelta(days=1)
         end_local = start_local + datetime.timedelta(days=1, microseconds=-1)
     elif normalized_range in ("7d", "1w", "last_7_days", "last 7 days"):
         start_local = now_local - datetime.timedelta(days=7)
