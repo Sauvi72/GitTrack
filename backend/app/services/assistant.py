@@ -1,9 +1,7 @@
 """Bounded, read-only reports. Only these SQLAlchemy expressions can be selected by the model."""
 import datetime
 import re
-from typing import Literal
 
-from pydantic import BaseModel, ConfigDict
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
@@ -12,59 +10,56 @@ from app.models.pull_request import PullRequest as PR
 from app.models.student import Student
 from app.services.analytics_service import get_timezone_bounds
 from app.services.dashboard_cache import cached_dashboard
+from app.services.assistant_questions import PERIODS, Plan
 from app.services.comparison import comparison
 
 
-class Plan(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
-    report: Literal["summary", "ranking", "inactive", "improving", "repositories", "sync", "help", "unsupported"]
-    period: Literal["today", "7d", "14d", "30d", "90d", "this_week", "this_month", "this_year", "all"]
-    metric: Literal["total", "merged", "open", "closed", "merge_rate", "closed_rate"]
-    students: tuple[str, ...]
-    limit: int
-    guidance: str
-
-
-def shortcut(question: str) -> Plan | None:
-    # Recognize direct comparisons without a model round trip, even when the quota is exhausted.
-    text = " ".join(question.split()).rstrip("?.!")
-    text = re.sub(r"\s+compare$", "", text, flags=re.I)
-    if re.match(r"compare\s+", text, re.I):
-        text = re.sub(r"\s+(?:and|with|to)\s+", " vs ", text, count=1, flags=re.I)
-    match = re.fullmatch(
-        r"(?:compare\s+)?(@?[\w.'’-]+(?:\s+[\w.'’-]+){0,3}?)\s+(?:vs\.?|versus)\s+"
-        r"(@?[\w.'’-]+(?:\s+[\w.'’-]+){0,3}?)(?:\s+compare(?: their)?)?"
-        r"(?:\s+(?:in |for )?(?:the )?(last (?:1 week|week|7 days|14 days|30 days|90 days)"
-        r"|this week|this month|this year|all time|today))?(?:\s+performance)?",
-        text, re.I,
-    )
-    if match:
-        left, right, period = match.groups()
-        period = {"last 1 week": "7d", "last week": "7d", "last 7 days": "7d",
-                  "last 14 days": "14d", "last 30 days": "30d", "last 90 days": "90d",
-                  "this week": "this_week", "this month": "this_month", "this year": "this_year",
-                  "today": "today", "all time": "all"}[(period or "all time").lower()]
-        return Plan(report="summary", period=period, metric="total", students=(left, right), limit=2, guidance="")
-    presets = {
-        "summarize the last 7 days": ("summary", "7d", ()),
-        "who has the most merged prs this month": ("ranking", "this_month", ()),
-        "who opened no prs in 14 days": ("inactive", "14d", ()),
-        "who improved most in 7 days": ("improving", "7d", ()),
-        "summarize this student": ("summary", "all", ("$current",)),
-        "show this student’s top repositories": ("repositories", "all", ("$current",)),
-    }
-    match = presets.get(question.casefold().rstrip("?.!"))
-    if match:
-        report, period, students = match
-        return Plan(report=report, period=period, metric="merged", students=students, limit=5, guidance="")
-    return None
-
-
-_PERIODS = {"today": "today", "7d": "last 7 days", "14d": "last 14 days", "30d": "last 30 days",
-            "90d": "last 90 days", "this_week": "this week", "this_month": "this month",
-            "this_year": "this year", "all": "all time"}
 _METRICS = {"total": "PRs created", "merged": "merged PRs", "open": "open PRs",
             "closed": "closed unmerged PRs", "merge_rate": "merge rate", "closed_rate": "closed unmerged rate"}
+
+
+def ground_names(db: Session, plan: Plan, question: str, previous: str | None) -> Plan:
+    """Repair truncated or split model names using complete phrases present in the question.
+
+    Only query candidate display names, never transfer the directory to the model.
+    Explicit handles stay exact, even if the interpreter removed the @.
+    """
+    def tokens(text):
+        return re.findall(r"@?[\w.'-]+", re.sub(r"['’]s\b", "", text.lower().replace("’", "'")))
+
+    words = tokens(question.rstrip("?.!"))
+    names = [" ".join(n.lower().replace("’", "'").split()) for n in plan.students]
+    normalized = " " + " ".join(words).replace("@", "") + " "
+    if previous and names and not any(f" {n.lstrip('@')} " in normalized for n in names):
+        words = tokens(previous.rstrip("?.!"))
+    phrases = {" ".join(words[i:j]) for i in range(len(words))
+               for j in range(i+2, min(i+8, len(words))+1) if not any(w.startswith("@") for w in words[i:j])}
+    display = _display()
+    full = set()
+    if phrases and len(phrases) <= 500:
+        full = {row[0] for row in db.query(display).filter(Student.is_active.is_(True), display.in_(phrases))}
+    if not names:
+        explicit = full | {w for w in words if w.startswith("@")}
+        names = sorted(explicit, key=lambda n: (" ".join(words).find(n), -len(n)))
+    fixed = []
+    for name in names:
+        handle = "@" + name.lstrip("@")
+        if handle in words:
+            fixed.append(handle)
+            continue
+        matches = [n for n in full if f" {name} " in f" {n} "]
+        if matches:
+            longest = max(matches, key=len)
+            if all(f" {other} " in f" {longest} " for other in matches):
+                if longest not in fixed:
+                    fixed.append(longest)
+                continue
+        fixed.append(name)
+    return plan.model_copy(update={"students": tuple(fixed)})
+
+
+def _display():
+    return func.lower(func.replace(func.trim(Student.display_name), "’", "'"))
 
 
 def _resolve(db, plan, current):
@@ -73,7 +68,7 @@ def _resolve(db, plan, current):
     if len(names) > 4:
         return {"answer": "Compare up to four students at a time.", "rows": []}
     ids = []
-    for index, name in enumerate(names):
+    for name in names:
         if name == "$current":
             if not current:
                 return {"answer": "Open a student profile or enter their name.", "rows": []}
@@ -84,7 +79,7 @@ def _resolve(db, plan, current):
         if not target or len(target) > 150:
             return {"answer": "Enter a name or GitHub username for each student.", "rows": []}
         login = func.lower(Student.github_username)
-        display = func.lower(func.trim(Student.display_name))
+        display = _display()
         condition = login == target
         if not name.startswith("@"):
             # Match complete leading words only. "Sam" must never silently select "Samuel".
@@ -93,22 +88,16 @@ def _resolve(db, plan, current):
                    .filter(Student.is_active.is_(True), condition)
                    .order_by(login).limit(7).all())
         if not matches:
-            return {"answer": f'No active student matches “{name}”. Check the spelling or try their @username.',
+            return {"unmatched": name, "answer": f'No active student matches “{name}”. Check the spelling or try their @username.',
                     "rows": []}
         if len(matches) > 1:
-            result = {"answer": f'Which “{name}” do you mean? Use their @username.', "rows": []}
-            if plan.report == "summary" and len(names) == 2 and "$current" not in names:
-                choices = []
-                for student in matches[:6]:
-                    pair = list(names)
-                    pair[index] = "@" + student.github_username
-                    choices.append({"label": student.display_name or student.github_username,
-                                    "username": student.github_username,
-                                    "question": f"{pair[0]} vs {pair[1]} {_PERIODS[plan.period]}"})
-                result["choices"] = choices
-                result["answer"] = f'Which “{name}” do you mean?'
-                if len(matches) > 6:
-                    result["answer"] += " Showing six matches. Enter a full name to narrow the list."
+            result = {"answer": f'Which “{name}” do you mean?', "rows": [], "choices": [],
+                      "ambiguous": name}
+            for student in matches[:6]:
+                result["choices"].append({"label": student.display_name or student.github_username,
+                                          "username": student.github_username})
+            if len(matches) > 6:
+                result["answer"] += " Showing six matches. Enter a full name to narrow the list."
             return result
         ids.append(matches[0].id)
     if len(set(ids)) != len(ids):
@@ -143,6 +132,11 @@ def answer_report(*, db: Session, plan: Plan, student_id: int | None):
     students = db.query(Student.id, Student.github_username, Student.display_name, Student.last_synced_at).filter(Student.is_active.is_(True))
     if ids:
         students = students.filter(Student.id.in_(ids))
+    if plan.report == "students":
+        count = students.count()
+        rows = students.order_by(Student.github_username).limit(limit).all()
+        return {"answer": f"{count} active students. Showing {len(rows)}.",
+                "rows": [_row(s, s.display_name or s.github_username) for s in rows]}
     if plan.report == "sync":
         rows = students.order_by(Student.last_synced_at.asc().nulls_first(), Student.id).limit(limit).all()
         return {"answer": "Last successful sync, oldest first." if rows else "No matching active students.",
@@ -155,11 +149,16 @@ def answer_report(*, db: Session, plan: Plan, student_id: int | None):
     if period == "14d":
         end = utcnow()
         start = end - datetime.timedelta(days=14)
-    window = _PERIODS[period]
+    window = PERIODS[period]
+    if plan.project:
+        window += f" · {plan.project}"
     created = PR.created_at_github
     base = db.query(PR.student_id)
     if ids:
         base = base.filter(PR.student_id.in_(ids))
+    if plan.project:
+        column = PR.repository_full_name if "/" in plan.project else PR.repository_owner
+        base = base.filter(func.lower(column) == plan.project.lower())
     if plan.report == "improving":
         end = min(end, utcnow())
         base = base.filter(created >= start - (end - start), created <= end)
@@ -171,16 +170,68 @@ def answer_report(*, db: Session, plan: Plan, student_id: int | None):
                 if rows else f"No increase in recorded PRs for {window}.",
                 "rows": [_row(s, f"+{_prs(s.gain)}") for s in rows]}
     if start:
-        base = base.filter(created >= start, created <= end)
+        timestamp = PR.merged_at if plan.report == "merges" else created
+        base = base.filter(timestamp >= start, timestamp <= end)
     if len(ids) >= 2 and plan.report == "summary":
         return comparison(students, base, ids, window)
-    if plan.report == "repositories":
-        repos = (base.with_entities(PR.repository_full_name, func.count().label("n"))
-                 .join(Student, Student.id == PR.student_id).filter(Student.is_active.is_(True))
-                 .group_by(PR.repository_full_name).order_by(func.count().desc(), PR.repository_full_name)
-                 .limit(limit).all())
-        return {"answer": f"Repositories by PRs created · {window}." if repos else f"No recorded PRs · {window}.",
-                "rows": [{"label": repo, "value": _prs(n)} for repo, n in repos]}
+    if plan.report == "score":
+        if len(ids) != 1:
+            return {"answer": "Enter one student’s name for a score, or compare students with vs.", "rows": []}
+        result = comparison(students, base, ids, window)
+        if "comparison" not in result:
+            return result
+        person = result["comparison"]["students"][0]
+        points = person["points"]
+        if not points:
+            return {"answer": f"No decided external PRs for @{person['username']} · {window}.", "rows": []}
+        return {"answer": f"@{person['username']} · {person['score']:.2f} / 5 · {window}",
+                "rows": [{"label": label, "value": f"{points[key]:.2f} / {maximum}"}
+                         for label, key, maximum in (("Acceptance", "acceptance", 2),
+                                                     ("Volume", "volume", 1), ("Project reach", "reach", 2))]}
+
+    if plan.report in ("pull_requests", "merges", "repositories", "organizations", "code"):
+        base = base.join(Student, Student.id == PR.student_id).filter(Student.is_active.is_(True))
+        if ids:
+            window += " · " + ", ".join("@" + s.github_username for s in students.all())
+        status = {"open": "OPEN", "closed": "CLOSED_UNMERGED", "merged": "MERGED"}.get(plan.metric)
+        if plan.report == "merges":
+            status = "MERGED"
+        if status:
+            base = base.filter(PR.status == status)
+        if status and plan.report != "merges":
+            window += " · " + _METRICS[plan.metric]
+        if plan.report in ("pull_requests", "merges"):
+            by_merge = plan.report == "merges"
+            timestamp = PR.merged_at if by_merge else created
+            rows = (base.add_columns(PR.repository_full_name, PR.pr_number, PR.title, PR.status,
+                                     Student.github_username, func.count().over().label("total"))
+                    .order_by(timestamp.desc().nulls_last(), PR.id.desc()).limit(limit).all())
+            total = rows[0].total if rows else 0
+            answer = f"{_prs(total)} {'merged' if by_merge else 'created'} · {window}."
+            if total > len(rows):
+                answer += f" Showing the latest {len(rows)}."
+            return {"answer": answer, "rows": [
+                {"label": f"{r.repository_full_name}#{r.pr_number}", "repo": r.repository_full_name,
+                 "number": r.pr_number,
+                 "value": f"@{r.github_username} · {r.status.lower().replace('_', ' ')} · {r.title}"}
+                for r in rows]}
+        if plan.report == "code":
+            row = base.with_entities(func.count(), func.sum(PR.commits), func.sum(PR.changed_files),
+                                     func.sum(PR.additions), func.sum(PR.deletions)).one()
+            if not any(row[1:]):
+                return {"answer": f"No recorded code details · {window}.", "rows": []}
+            return {"answer": f"Recorded changes across {_prs(row[0])} · {window}. Some PRs may lack details.",
+                    "rows": [{"label": label, "value": str(value)} for label, value in
+                             zip(("Commits", "File changes", "Lines added", "Lines deleted"), row[1:])]}
+        owners = plan.report == "organizations"
+        if owners:
+            base = base.filter(func.lower(PR.repository_owner) != func.lower(Student.github_username))
+        group = PR.repository_owner if owners else PR.repository_full_name
+        rows = (base.with_entities(func.min(group), func.count()).group_by(func.lower(group))
+                .order_by(func.count().desc(), func.lower(group)).limit(limit).all())
+        label = "External owners (organizations and individuals)" if owners else "Repositories"
+        return {"answer": f"{label} by PRs created · {window}." if rows else f"No recorded PRs · {window}.",
+                "rows": [{"label": item, "value": _prs(n)} for item, n in rows]}
 
     counts = base.add_columns(
         func.count().label("total"), func.count().filter(PR.status == "MERGED").label("merged"),
@@ -218,7 +269,8 @@ def answer_report(*, db: Session, plan: Plan, student_id: int | None):
     if ids:
         rows = joined.add_columns(total.label("total"), merged.label("merged"), opened.label("opened"),
                                   closed.label("closed")).order_by(Student.github_username).all()
-        return {"answer": f"PRs created · {window}." if rows else "No matching active students.",
+        return {"answer": (f"PRs created · {window}. Last sync: {_sync_time(rows[0])}."
+                           if rows else "No matching active students."),
                 "rows": [_row(s, _summary(s) if s.total or s.last_synced_at else "Never synced") for s in rows]}
     row = joined.with_entities(
         func.count(Student.id).label("n"), func.count(Student.last_synced_at).label("synced"),

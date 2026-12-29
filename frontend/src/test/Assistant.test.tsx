@@ -132,3 +132,18 @@ it('resolves a shared first name with one click and retains the comparison perio
   expect(await screen.findByText('Student comparison · last 7 days')).toBeInTheDocument();
   expect(JSON.parse(fetcher.mock.calls[1][1].body).question).toBe('@slee vs Alex last 7 days');
 });
+
+it('shows the selected profile’s recent pull requests with direct GitHub links', async () => {
+  const fetcher = vi.fn().mockResolvedValue(Response.json({
+    answer: '1 PR created · today', rows: [
+      { label: 'org/project#12', repo: 'org/project', number: 12, value: '@alex · open · Fix a typo' },
+    ],
+  }));
+  vi.stubGlobal('fetch', fetcher);
+  render(<Assistant studentId={7} onSelect={vi.fn()} />);
+  await open();
+  fireEvent.click(screen.getByText('List this student’s PRs today'));
+  const link = await screen.findByRole('link', { name: /org\/project#12/ });
+  expect(link).toHaveAttribute('href', 'https://github.com/org/project/pull/12');
+  expect(JSON.parse(fetcher.mock.calls[0][1].body).student_id).toBe(7);
+});

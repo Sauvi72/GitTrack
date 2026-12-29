@@ -136,7 +136,7 @@ export const api = {
       answer: string;
       comparison?: Comparison;
       choices?: { label: string; username: string; question: string }[];
-      rows: { label: string; value: string; student_id?: number }[];
+      rows: { label: string; value: string; student_id?: number; repo?: string; number?: number }[];
     }>('/assistant', {
       method: 'POST', signal,
       body: JSON.stringify({ question, student_id: studentId, previous }),

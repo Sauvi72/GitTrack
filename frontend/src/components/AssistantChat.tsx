@@ -20,6 +20,7 @@ type Turn = {
 
 const classQuestions = [
   { icon: ChartNoAxesCombined, text: 'Summarize the last 7 days' },
+  { icon: FolderGit2, text: 'List open PRs this week' },
   { icon: GitPullRequest, text: 'Who has the most merged PRs this month?' },
   { icon: Clock3, text: 'Who opened no PRs in 14 days?' },
   { icon: TrendingUp, text: 'Who improved most in 7 days?' },
@@ -27,7 +28,8 @@ const classQuestions = [
 const profileQuestions = [
   { icon: Users, text: 'Summarize this student' },
   { icon: FolderGit2, text: 'Show this student’s top repositories' },
-  ...classQuestions.slice(0, 2),
+  { icon: GitPullRequest, text: 'List this student’s PRs today' },
+  { icon: Clock3, text: 'When was this student last synced?' },
 ];
 
 export default function AssistantChat({ open, onClose, studentId, onSelect }: ChatProps) {
@@ -48,8 +50,10 @@ export default function AssistantChat({ open, onClose, studentId, onSelect }: Ch
   useEffect(() => {
     const area = log.current;
     if (!open || !area) return;
-    const report = area.querySelector('[role="log"] > :last-child .gt-compare');
-    if (report && !more) {
+    const report = area.querySelector('[role="log"] > :last-child');
+    if (!turns.length) {
+      area.scrollTop = 0;
+    } else if (report && !more && report.clientHeight > area.clientHeight - 32) {
       area.scrollTop += report.getBoundingClientRect().top - area.getBoundingClientRect().top - 11;
     } else {
       area.scrollTop = area.scrollHeight;
@@ -122,8 +126,8 @@ export default function AssistantChat({ open, onClose, studentId, onSelect }: Ch
       <div ref={log} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 py-4 sm:px-5">
         {!turns.length && (
           <div className="mb-5">
-            <h3 className="text-lg font-bold tracking-tight">Compare students</h3>
-            <p className="mt-1 text-sm leading-relaxed text-[#52685c]">Try <strong>Alex vs Sam</strong> for all time, or add <strong>last 7 days</strong>.</p>
+            <h3 className="text-lg font-bold tracking-tight">Ask about your class</h3>
+            <p className="mt-1 text-sm leading-relaxed text-[#52685c]">Use a name or @username. Try <strong>Alex Lee PRs today</strong> or <strong>Alex vs Sam last 7 days</strong>.</p>
           </div>
         )}
         <div role="log" aria-label="Conversation" aria-live="polite" className="space-y-5 text-sm leading-relaxed">
@@ -154,6 +158,11 @@ export default function AssistantChat({ open, onClose, studentId, onSelect }: Ch
                             <button onClick={() => onSelect(row.student_id!)} className="inline-flex max-w-full items-center gap-1 text-left font-semibold text-[#09623d] hover:underline">
                               {row.label} <ArrowUpRight size={14} className="shrink-0" />
                             </button>
+                          ) : row.repo && row.number && /^[\w-]+\/[\w.-]+$/.test(row.repo) ? (
+                            <a href={`https://github.com/${row.repo}/pull/${row.number}`} target="_blank" rel="noopener noreferrer"
+                              className="max-w-full font-semibold text-[#09623d] hover:underline">
+                              {row.label} <ArrowUpRight size={14} className="inline" />
+                            </a>
                           ) : <span className="font-semibold">{row.label}</span>}
                           <span className="text-xs leading-5 text-[#52685c] tabular-nums">{row.value}</span>
                         </div>
@@ -189,8 +198,8 @@ export default function AssistantChat({ open, onClose, studentId, onSelect }: Ch
         )}
         <form onSubmit={submit} className="flex items-center rounded-2xl border border-[#b9cfc1] bg-white p-1.5 pl-3.5 focus-within:ring-2 focus-within:ring-[#239765]/30">
           <input ref={input} aria-label="Ask a question" maxLength={500} autoComplete="off" value={draft}
-            onChange={e => setDraft(e.target.value)} placeholder="Ask about contributions…"
-            className="min-w-0 flex-1 bg-transparent text-base outline-none placeholder:text-[#748379] sm:text-sm" />
+            onChange={e => setDraft(e.target.value)} placeholder="Ask about GitTrack…"
+            className="min-w-0 flex-1 bg-transparent text-base focus-visible:outline-none placeholder:text-[#748379] sm:text-sm" />
           {busy ? (
             <button type="button" aria-label="Stop request" onClick={() => active.current?.abort()} className="rounded-xl bg-[#0d3824] p-2.5 text-white">
               <Square size={17} fill="currentColor" />
